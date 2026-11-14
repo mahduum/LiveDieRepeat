@@ -6,8 +6,11 @@ using UnityEngine;
 
 namespace Runtime.ZoneGraphData
 {
+    /* Read-only queries over a ZoneGraphStorage blob (port of UE::ZoneGraph::Query). All lane/segment indices are global
+       indices into the storage arrays; a "segment" i is the line from LanePoints[i] to LanePoints[i + 1]. */
     public static class ZoneGraphQuery
     {
+        /*Parametric position [0..1] of the point on segment start->end that is closest to point.*/
         public static float ClosestTimeOnSegment(float3 point, float3 startPoint, float3 endPoint)
         {
             float3 segment = endPoint - startPoint;
@@ -31,6 +34,7 @@ namespace Runtime.ZoneGraphData
             return dot1 / dot2;
         }
         
+        /*Lane length = progression of its last point.*/
         public static bool GetLaneLength(ref ZoneGraphStorage storage, uint laneIndex, out float outLength)
         {
             // Access the lane data for the specified lane index
@@ -42,7 +46,8 @@ namespace Runtime.ZoneGraphData
             return true;
         }
         
-        /*Used inside follow path system, when data on entities must be replenished.*/
+        /*Nearest point on one specific lane within sqrt(rangeSqr) of center. Returns true when found.
+          Used inside follow path system, when data on entities must be replenished.*/
         public static bool FindNearestLocationOnLane(ref ZoneGraphStorage storage, ZoneGraphLaneHandle laneHandle,
             float3 center, float rangeSqr, out ZoneGraphLaneLocation outLaneLocation, out float outDistanceSqr)
         {
@@ -112,9 +117,11 @@ namespace Runtime.ZoneGraphData
                 outLaneLocation.Reset();
                 outDistanceSqr = 0.0f;
             }
-            return false;
+            // was "return false" unconditionally, so callers could never detect success
+            return result;
         }
         
+        /*Global index of the segment start point that contains the given distance along the lane (clamped to the lane).*/
         public static bool CalculateLaneSegmentIndexAtDistance(ref ZoneGraphStorage storage, int laneIndex, float distance, out int outSegmentIndex)
         {
             // Access the lane data for the specified lane index
@@ -165,6 +172,7 @@ namespace Runtime.ZoneGraphData
             return true;
         }
         
+        /*Collects the links of a lane that match the type mask (and, for Adjacent links, the include/exclude flags).*/
         public static bool GetLinkedLanes(
             ref ZoneGraphStorage storage,
             int laneIndex,
@@ -235,6 +243,8 @@ namespace Runtime.ZoneGraphData
             public bool bValid;
         }
         
+        /*Brute force search over all lanes passing the tag filter for the point closest to bounds.Center that lies inside
+          bounds. todo: use a BV tree / hash grid over zone bounds instead of iterating all zones.*/
         public static bool FindNearestLane(ref ZoneGraphStorage storage, AABB bounds, ZoneGraphTagFilter tagFilter, ref ZoneGraphLaneLocation outLaneLocation, ref float outDistanceSqr)
         {
             // Initialize the result struct
@@ -247,8 +257,10 @@ namespace Runtime.ZoneGraphData
             var center = bounds.Center;
     
             // Example: Iterate through zones and lanes (this would need to be replaced with actual entity data)
-            foreach (var zone in storage.Zones.ToArray()/*TODO array*/) // Example, needs to iterate over zone data
+            // index loop instead of Zones.ToArray(): no managed allocation per query and usable from Burst
+            for (int zoneIdx = 0; zoneIdx < storage.Zones.Length; zoneIdx++)
             {
+                ref var zone = ref storage.Zones[zoneIdx];
                 for (int laneIdx = zone.LanesBegin; laneIdx < zone.LanesEnd; laneIdx++)
                 {
                     ZoneLaneData lane = storage.Lanes[laneIdx];

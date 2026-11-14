@@ -1,4 +1,4 @@
-﻿using Data.Quantization;
+using Data.Quantization;
 using Runtime.ZoneGraphData;
 using Unity.Mathematics;
 
@@ -11,6 +11,9 @@ namespace Runtime.ZoneGraphNavigationData
         Animate
     }
     
+    /* Parameters for building a ZoneGraphShortPath on the current cached lane (port of FZoneGraphShortPathRequest):
+       move forward/backward to TargetDistance along the lane, optionally continue to NextLaneHandle, optionally end at a
+       custom position/direction. */
     public struct ZoneGraphShortPathRequest
     {
         public override string ToString()

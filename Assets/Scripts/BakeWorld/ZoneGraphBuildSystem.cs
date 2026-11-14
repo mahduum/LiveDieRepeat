@@ -10,12 +10,14 @@ using UnityEngine;
 
 namespace BakeWorld
 {
+    /* Baking system that turns all baked shape entities (ZoneShapePoint buffer + LaneProfileComponent) into one
+       ZoneGraphStorage blob and writes it to the ZoneGraphDataSource singleton.
+       Runs on every bake (no change filtering yet), so the whole graph is rebuilt each time any shape changes.
+       Equivalent of Unreal's FZoneGraphBuilder::BuildAll. */
     [WorldSystemFilter(WorldSystemFilterFlags.BakingSystem)]// | WorldSystemFilterFlags.Editor)]
     //[UpdateBefore(typeof(ZoneGraphDebugSystem))]
     public partial struct ZoneGraphBuildSystem : ISystem
     {
-        private BlobAssetReference<ZoneGraphStorage> _storageBlobAssetReference;
-        
         public void OnCreate(ref SystemState state)
         {
             state.RequireForUpdate<LaneProfileComponent>();
@@ -45,7 +47,8 @@ namespace BakeWorld
             NativeList<float3> laneTangentVectors = new NativeList<float3>(Allocator.Temp);
             NativeList<float3> laneUpVectors = new NativeList<float3>(Allocator.Temp);
             NativeList<float> lanePointProgressions = new NativeList<float>(Allocator.Temp);
-            MinMaxAABB storageBounds = new MinMaxAABB();
+            // Empty (inverted) bounds; a default MinMaxAABB is (0,0,0)-(0,0,0) and would always include the world origin.
+            MinMaxAABB storageBounds = MinMaxAABB.Empty;
             NativeList<ZoneShapeLaneInternalLink> internalLinks =
                 new NativeList<ZoneShapeLaneInternalLink>(Allocator.Temp);
             
@@ -102,7 +105,9 @@ namespace BakeWorld
             ZoneShapeUtilities.CopyToBlobArray(laneLinks, ref storage.LaneLinks, ref blobBuilder);
             
             storage.Bounds = storageBounds;
-            
+            // Single storage for now: give it a valid handle so lane handles created from it are valid.
+            storage.DataHandle = new ZoneGraphDataHandle(0, 1);
+
             //todo make few links for debug
             
             /*
@@ -131,25 +136,26 @@ namespace BakeWorld
             
             - add some unique hash to the baked component
              */
-            //_storageBlobAssetReference.Dispose();
-            _storageBlobAssetReference = blobBuilder.CreateBlobAssetReference<ZoneGraphStorage>(Allocator.Persistent);
-            
-            var zoneGraphData = SystemAPI.GetSingletonRW<ZoneGraphDataSource>();
-            zoneGraphData.ValueRW.Storage = _storageBlobAssetReference;
-            
-            Debug.Log($"Registered boundary points storage: ({storage.BoundaryPoints.Length}), boundary points asset ref: ({_storageBlobAssetReference.Value.BoundaryPoints.Length}), total lane points: ({storage.LanePoints.Length})");
+            var storageBlobAssetReference = blobBuilder.CreateBlobAssetReference<ZoneGraphStorage>(Allocator.Persistent);
             blobBuilder.Dispose();
-        }
 
-        public void OnDestroy(ref SystemState state)
-        {
-            if (_storageBlobAssetReference.IsCreated)
-                _storageBlobAssetReference.Dispose();
+            // Previously the blob was kept in a system field and overwritten on every bake without disposing the old one
+            // (leak on each rebake). The baking BlobAssetStore owns the blob instead: it de-duplicates identical results,
+            // disposes the new copy when an identical one already exists, and releases blobs that are no longer referenced.
+            state.World.GetExistingSystemManaged<BakingSystem>().BlobAssetStore.TryAdd(ref storageBlobAssetReference);
+
+            var zoneGraphData = SystemAPI.GetSingletonRW<ZoneGraphDataSource>();
+            zoneGraphData.ValueRW.Storage = storageBlobAssetReference;
+
+            ref var builtStorage = ref storageBlobAssetReference.Value;
+            Debug.Log($"Built zone graph: zones ({builtStorage.Zones.Length}), lanes ({builtStorage.Lanes.Length}), boundary points ({builtStorage.BoundaryPoints.Length}), lane points ({builtStorage.LanePoints.Length}), links ({builtStorage.LaneLinks.Length})");
         }
         
-        //private //todo to hash grid registration. 
+        //private //todo to hash grid registration.
         //NOTE: registered component has its cell location!
         //todo for now only one data object
+        /* LEGACY / UNUSED: early managed prototype of the build. It iterates an always-empty set and calls
+           ZoneShapeUtilities.AppendZoneShapeToStorage, which has indexing bugs (see there). Kept only for reference. */
         public static void Build(ZoneGraphDataAuthoring zoneGraphDataAuthoring)//zone graph data will have asset reference
         {
             HashSet<ZoneShape> _registeredShapeComponents = new HashSet<ZoneShape>();

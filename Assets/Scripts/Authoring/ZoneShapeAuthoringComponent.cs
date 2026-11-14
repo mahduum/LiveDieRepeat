@@ -1,4 +1,4 @@
-﻿using System;
+using System;
 using Data;
 using Runtime;
 using Runtime.ZoneGraphData;
@@ -11,6 +11,9 @@ using Utilities;
 namespace Authoring
 {
     //make similar to "Changed" component when we edit the curve
+    /* Authoring for one ZoneShape. The baker creates one additional entity PER SUB SHAPE (e.g. per spline in a container)
+       carrying everything ZoneGraphBuildSystem needs: points buffer, lane profile blob, shape type, 2D bounds.
+       The primary entity only gets an (unused yet) ZoneShapeChangesComponent buffer. */
     public class ZoneShapeAuthoringComponent : MonoBehaviour
     {
         [SerializeField] private ZoneShape _zoneShape;
@@ -105,32 +108,39 @@ namespace Authoring
         }
     }
 
+    /* Marks a baked sub shape entity and stores its type. Enableable so it can later mean "registered in the hash grid"
+       (the Unreal builder registers shapes in a grid before building); currently always enabled. */
     public struct RegisteredShapeComponent : IComponentData, IEnableableComponent//todo enableable??
     {
         public ZoneShapeType ShapeType;
     }
 
+    /* World bounds of the sub shape curve (without lane width), meant for hash grid registration. */
     public struct HashGrid2dBoundsComponent : IComponentData
     {
         public MinMaxAABB Bounds;
     }
 
+    /* Grid cell the shape was registered to (needed to remove/move it in the grid). Not filled yet. */
     public struct CellLocationComponent : IComponentData
     {
         public HierarchicalHashGrid2D<Entity>.CellLocation CellLocation;
     }
 
+    /* Lane profile of the shape, shared (de-duplicated by the baker blob store) between shapes with identical profiles. */
     public struct LaneProfileComponent : IComponentData
     {
         public BlobAssetReference<LaneProfileBlobAsset> LaneProfile;
     }
 
+    /* Blob version of IZoneLaneProfile: lane descs ordered from the shape's right edge to its left edge. */
     public struct LaneProfileBlobAsset
     {
         public float LanesTotalWidth;
         public BlobArray<ZoneLaneDesc> LaneDescriptions;
     }
     
+    /* Placeholder for incremental rebuilds: list of sub shape entities that changed. Not used yet. */
     public struct ZoneShapeChangesComponent : IBufferElementData
     {
         public Entity ChangedEntity;

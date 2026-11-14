@@ -1,4 +1,4 @@
-﻿using System;
+using System;
 using System.Collections.Generic;
 using Unity.Collections;
 using Unity.Collections.LowLevel.Unsafe;
@@ -17,6 +17,11 @@ namespace DataUtilities
     // - if item is removed
     //todo struct?
     //put it on a game object?
+    /* Port of Unreal's THierarchicalHashGrid2D: a multi level 2D spatial hash on the GROUND PLANE (world X and Z, Unity is
+       Y-up; Unreal uses X/Y because it is Z-up). Every item is stored once, in the finest level whose cell size is >= the item
+       size, in the cell containing the item center. Coarser cells keep a count of items in finer cells (ChildItemsCount),
+       which lets Query skip whole empty sub-areas. Level 0 is the finest level, every level is LevelRatio times coarser.
+       Owns Persistent native containers -> must be Disposed. */
     public class NativeHierarchicalHashGrid2D<T> : IDisposable where T : unmanaged//T for example entity
     {
         protected NativeArray<float> _cellSizesPerLevel;
@@ -82,6 +87,9 @@ namespace DataUtilities
         public void Reset()
         {
             _hashGridCellItems.Clear();
+            // child item counts must be cleared too, otherwise they keep growing on every Reset + re-add cycle
+            _hashGridCells.Clear();
+            _spillListIndex = -1;
 
             for (var index = 0; index < _itemCountPerLevel.Length; index++)
             {
@@ -148,7 +156,7 @@ namespace DataUtilities
                 }
                 else
                 {
-                    _hashGridCells[key] = new Cell(parentLocation.X, parentLocation.Y, parentLocation.Level, 1);
+                    _hashGridCells[key] = new Cell(parentLocation.X, parentLocation.Y, parentLocation.Level, 1);//(constructor parameters were declared as level, y, x)
                 }
             }
         }
@@ -159,7 +167,8 @@ namespace DataUtilities
             int level = -1;
             
             float3 boundsCenter = bounds.Center;
-            float maxDimension = math.max(bounds.Size.x, bounds.Size.y);
+            // ground plane is XZ in Unity (was X/Y as in Unreal, which made the grid effectively 1D on flat levels)
+            float maxDimension = math.max(bounds.Size.x, bounds.Size.z);
 
             for (level = 0; level < LevelCount; level++)
             {
@@ -168,7 +177,7 @@ namespace DataUtilities
                 if (scalingFactor <= 1)
                 {
                     x = (int) math.floor(boundsCenter.x * _inverseCellSizesPerLevel[level]);/*bucket for this level*/
-                    y = (int) math.floor(boundsCenter.y * _inverseCellSizesPerLevel[level]);/*bucket for this level*/
+                    y = (int) math.floor(boundsCenter.z * _inverseCellSizesPerLevel[level]);/*bucket for this level (grid Y = world Z)*/
                     break;
                 }
             }
@@ -191,8 +200,8 @@ namespace DataUtilities
             float y = cellLocation.Y * size;
             return new MinMaxAABB
             {
-                Min = new float3(x, y, 0f),
-                Max = new float3(x + size, y + size, 0f)
+                Min = new float3(x, 0f, y),
+                Max = new float3(x + size, 0f, y + size)
             };
         }
 
@@ -233,12 +242,20 @@ namespace DataUtilities
             iterators[iteratorLevelIndex] = iterator;//initial iterator
             iteratorLevelIndex++;
 
+            // The old guard stopped after 100 visited cells, silently truncating results of larger queries. Keep only a
+            // safety net against infinite loops (a bug), large enough to never cut a legitimate query.
+            const int safeGuardLimit = 1 << 24;
             int safeGuardCounter = 0;
             
-            while (iteratorLevelIndex > 0 && safeGuardCounter++ < 100)//one iterator per level todo must be higher but then will be empty...
+            while (iteratorLevelIndex > 0)//one iterator per level
             {
+                if (safeGuardCounter++ >= safeGuardLimit)
+                {
+                    Debug.LogError("NativeHierarchicalHashGrid2D.Query: iteration limit reached, query aborted.");
+                    break;
+                }
+
                 var levelIteratorState = iterators[iteratorLevelIndex - 1];
-                Debug.Log($"Loop start: iterator level index: {iteratorLevelIndex}, iterator state X: {levelIteratorState.X}, Y: {levelIteratorState.Y}, guard count: {safeGuardCounter}");
 
                 // Check if the iterator has finished
                 if (levelIteratorState.X > levelIteratorState.Rect.MaxX)//finished for X
@@ -303,7 +320,8 @@ namespace DataUtilities
             }
             
             //at the end include all stuff from the spill list
-            //todo add to results what spilled
+            //todo add to results what spilled. NOTE: spill list is not implemented, items too big for the coarsest level
+            //(CalculateCellLocation returns Level -1) are currently dropped in Add and never returned by Query.
         }
         
         /** Returns intersection of the two cell bounding rectangles.
@@ -343,12 +361,14 @@ namespace DataUtilities
         private CellRect CalculateQueryBounds(AABB bounds, int level)
         {
             MinMaxAABB minMaxAABB = bounds;
+            // Expanded by half a cell on BOTH sides (Max used "- 0.5" before, which shrank the rect: items whose center lies
+            // in the first half of a cell were never returned). Grid Y = world Z.
             return new CellRect()
             {
                 MinX = (int) math.floor(minMaxAABB.Min.x * _inverseCellSizesPerLevel[level] - 0.5f),
-                MinY = (int) math.floor(minMaxAABB.Min.y * _inverseCellSizesPerLevel[level] - 0.5f),
-                MaxX = (int) math.floor(minMaxAABB.Max.x * _inverseCellSizesPerLevel[level] - 0.5f),
-                MaxY = (int) math.floor(minMaxAABB.Max.y * _inverseCellSizesPerLevel[level] - 0.5f),
+                MinY = (int) math.floor(minMaxAABB.Min.z * _inverseCellSizesPerLevel[level] - 0.5f),
+                MaxX = (int) math.floor(minMaxAABB.Max.x * _inverseCellSizesPerLevel[level] + 0.5f),
+                MaxY = (int) math.floor(minMaxAABB.Max.z * _inverseCellSizesPerLevel[level] + 0.5f),
             };
         }
 
@@ -368,7 +388,7 @@ namespace DataUtilities
             public int ItemsCount;
             public int ChildItemsCount;
 
-            public Cell(int level, int y, int x, int childItemsCount = 0)
+            public Cell(int x, int y, int level, int childItemsCount = 0)
             {
                 Level = level;
                 Y = y;
@@ -443,10 +463,7 @@ namespace DataUtilities
             
             private int LevelDownComponent(int coordinateComponent, int levelRatio)
             {
-                if (coordinateComponent < 0)
-                {
-                    coordinateComponent -= (levelRatio - 1);
-                }
+                // multiplication needs no negative rounding correction (unlike the division in LevelUpComponent)
                 return coordinateComponent * levelRatio;
             }
 

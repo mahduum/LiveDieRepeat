@@ -3,13 +3,17 @@ using System.Collections.Generic;
 using System.Linq;
 using Data;
 using Unity.Mathematics;
-using UnityEditor.Splines;
+#if UNITY_EDITOR
+using UnityEditor.Splines; // editor-only namespace, an unguarded using breaks player builds
+#endif
 using UnityEngine;
 using UnityEngine.Splines;
 using Runtime.ZoneGraphData;
 
 namespace Runtime
 {
+    /* Zone shape driven by Unity Splines: every spline of the container becomes one sub shape (zone), sampled every
+       _pointsSpacing meters into world space ZoneShapePoints. Right = up x tangent (Unity left-handed, points to the right). */
     [ExecuteAlways]
     public class ZoneSplineShape : ZoneShape
     {
@@ -30,7 +34,7 @@ namespace Runtime
             Debug.Log("Subscribed to on entity changed editor.");
 #else
             Debug.Log("Subscribed to on entity changed PLAY.");
-            Spline.Changed += OnSplineChanged;
+            Spline.Changed += OnShapeChanged; // was OnSplineChanged, which does not exist (player builds did not compile)
 #endif
         }
 
@@ -42,7 +46,7 @@ namespace Runtime
 
 #else
             Debug.Log("Unsubscribed to on entity changed PLAY.");
-            Spline.Changed -= OnSplineChanged;
+            Spline.Changed -= OnShapeChanged;
 #endif
         }
 

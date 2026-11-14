@@ -1,8 +1,10 @@
-﻿using Unity.Entities;
+using Unity.Entities;
 using Unity.Mathematics;
 
 namespace Runtime.ZoneGraphNavigationData
 {
+    /* Agent component (port of FMassMoveTargetFragment): where steering should take the agent next and what it should
+       do there. Filled from the short path by the path follow system, consumed by steering/movement. */
     public struct MoveTarget : IComponentData
     {
         // Center of the move target.

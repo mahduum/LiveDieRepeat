@@ -1,5 +1,7 @@
-﻿using Unity.Mathematics;
+using Unity.Mathematics;
 
+/* Compact encodings ported from Unreal's MassCommonTypes (FMassInt16Real etc.), used to keep per-agent navigation
+   fragments small. Unity units are meters, so "1cm accuracy" = Scale 100. */
 namespace Data.Quantization
 {
     /** Float encoded in int16, 1cm accuracy. */
@@ -69,22 +71,23 @@ namespace Data.Quantization
         // Encodes a vector with components in the range [-1..1], represented as signed bytes (range [-128..127])
         private const float Scale = 127f; // Max int8
 
-        private byte X;
-        private byte Y;
-        private byte Z;
+        // sbyte, not byte: with byte storage and [0..255] clamping every negative component was stored as 0.
+        private sbyte X;
+        private sbyte Y;
+        private sbyte Z;
     
         public Snorm8Vector(float3 vector)
         {
-            X = (byte)math.clamp((int)math.round(vector.x * Scale), byte.MinValue, byte.MaxValue);
-            Y = (byte)math.clamp((int)math.round(vector.y * Scale), byte.MinValue, byte.MaxValue);
-            Z = (byte)math.clamp((int)math.round(vector.z * Scale), byte.MinValue, byte.MaxValue);
+            X = (sbyte)math.clamp((int)math.round(vector.x * Scale), -127, 127);
+            Y = (sbyte)math.clamp((int)math.round(vector.y * Scale), -127, 127);
+            Z = (sbyte)math.clamp((int)math.round(vector.z * Scale), -127, 127);
         }
     
         public void Set(float3 vector)
         {
-            X = (byte)math.clamp((int)math.round(vector.x * Scale), byte.MinValue, byte.MaxValue);
-            Y = (byte)math.clamp((int)math.round(vector.y * Scale), byte.MinValue, byte.MaxValue);
-            Z = (byte)math.clamp((int)math.round(vector.z * Scale), byte.MinValue, byte.MaxValue);
+            X = (sbyte)math.clamp((int)math.round(vector.x * Scale), -127, 127);
+            Y = (sbyte)math.clamp((int)math.round(vector.y * Scale), -127, 127);
+            Z = (sbyte)math.clamp((int)math.round(vector.z * Scale), -127, 127);
         }
     
         public float3 Get()
@@ -99,20 +102,26 @@ namespace Data.Quantization
         // Encodes a 2D vector with components in the range [-1..1], represented as signed bytes (range [-128..127])
         private const float Scale = 127f; // Max int8
 
-        private byte X;
-        private byte Y;
+        // sbyte, not byte: with byte storage and [0..255] clamping every negative component was stored as 0.
+        private sbyte X;
+        private sbyte Y;
     
         public Snorm8Vector2D(float2 vector)
         {
-            X = (byte)math.clamp((int)math.round(vector.x * Scale), byte.MinValue, byte.MaxValue);
-            Y = (byte)math.clamp((int)math.round(vector.y * Scale), byte.MinValue, byte.MaxValue);
+            X = (sbyte)math.clamp((int)math.round(vector.x * Scale), -127, 127);
+            Y = (sbyte)math.clamp((int)math.round(vector.y * Scale), -127, 127);
         }
     
         public void Set(float2 vector)
         {
-            X = (byte)math.clamp((int)math.round(vector.x * Scale), byte.MinValue, byte.MaxValue);
-            Y = (byte)math.clamp((int)math.round(vector.y * Scale), byte.MinValue, byte.MaxValue);
+            X = (sbyte)math.clamp((int)math.round(vector.x * Scale), -127, 127);
+            Y = (sbyte)math.clamp((int)math.round(vector.y * Scale), -127, 127);
         }
+
+        /* Unreal stores ground plane directions as XY (Z up). In Unity the ground plane is XZ (Y up),
+           use these two helpers to pack/unpack a Unity direction. */
+        public static Snorm8Vector2D FromXZ(float3 direction) => new Snorm8Vector2D(direction.xz);
+        public float3 ToXZ(float y = 0.0f) => new float3(X / Scale, y, Y / Scale);
     
         public float2 Get()
         {

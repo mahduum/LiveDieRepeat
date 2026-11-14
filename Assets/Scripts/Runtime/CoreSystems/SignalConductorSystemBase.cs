@@ -1,4 +1,4 @@
-﻿using Unity.Collections;
+using Unity.Collections;
 using Unity.Collections.LowLevel.Unsafe;
 using Unity.Entities;
 using Unity.Jobs;
@@ -15,6 +15,9 @@ namespace Runtime.CoreSystems
      
     On its own update it sorts buffer into subunits per signal and archetype and sends them to systems that subscribed for given signal?
     It would effectively need to mirror the Unreal's solution with delegates*/
+    /* Experiment: central signal buffer filled through an EndSimulation ECB (AddSignals) and dispatched next frame.
+       Not used. Note AddSignals schedules a job outside OnUpdate without storing the handle and only ever writes
+       CurrentLaneChangedSignal regardless of signalType. */
     [UpdateBefore(typeof(BeginSimulationEntityCommandBufferSystem))]
     [RequireDerived]
     public abstract partial class SignalConductorSystemBase : SystemBase

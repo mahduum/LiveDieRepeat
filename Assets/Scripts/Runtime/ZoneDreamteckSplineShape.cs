@@ -10,6 +10,8 @@ using Object = UnityEngine.Object;
 
 namespace Runtime
 {
+    /* Zone shape driven by a Dreamteck SplineComputer (single sub shape). Lane profile comes from
+       DreamTeckSplineLaneProfileProvider (lanes defined per SplineMesh channel). Bounds come from the baked SplineMesh. */
     public class ZoneDreamteckSplineShape : ZoneShape
     {
         [SerializeField] private DreamTeckSplineLaneProfileProvider _laneProfileProvider;
@@ -47,22 +49,25 @@ namespace Runtime
             return new List<ZoneShapePoint>[1] { GetShapeAsPoints() };
         }
         
+        /* Samples are taken through the SplineComputer indexer, which returns world space samples (Dreamteck transforms
+           them only when the computer is in Local space). Previously rawSamples (untransformed) were used: the position was
+           transformed manually but forward/up/right were not (wrong lanes on rotated objects), positions got transformed
+           twice in World space mode, and sampleCount (optimized collection) was used to index rawSamples (different length). */
         public List<ZoneShapePoint> GetShapeAsPoints()
         {
             var sampleCount = _splineComputer.sampleCount;
             List<ZoneShapePoint> curves = new List<ZoneShapePoint>(sampleCount);
-            
+
+            // closed splines repeat the first sample at the end
             var lastIndex = _splineComputer.isClosed ? sampleCount - 2 : sampleCount - 1;
-            
-            SplineSample[] samples = _splineComputer.rawSamples;
-            var localToWorld = _splineComputer.transform.localToWorldMatrix;
 
             for (var index = 0; index <= lastIndex; index++)
             {
-                var splineSample = samples[index];
+                SplineSample splineSample = _splineComputer[index];
                 curves.Add(new ZoneShapePoint()
                 {
-                    Position = math.transform(localToWorld, splineSample.position) + new float3(0f, 0.2f, 0f),
+                    // lifted 0.2 m so lanes are drawn/placed above the road mesh surface
+                    Position = (float3)splineSample.position + new float3(0f, 0.2f, 0f),
                     Tangent = splineSample.forward,
                     Up = splineSample.up,
                     Right = splineSample.right

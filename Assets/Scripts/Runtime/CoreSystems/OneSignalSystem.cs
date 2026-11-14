@@ -1,8 +1,9 @@
-﻿using Unity.Collections;
+using Unity.Collections;
 using Unity.Entities;
 
 namespace Runtime.CoreSystems
 {
+    /* Receiver base for systems that listen to exactly one signal type. */
     public abstract partial class OneSignalSystem<TSignal> : SignalSystemBase where TSignal : unmanaged, IBufferElementData
     {
         //todo make static array in base for all TSignal arguments to iterate more easily when there are more signals classes

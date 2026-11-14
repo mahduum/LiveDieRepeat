@@ -1,4 +1,4 @@
-﻿using System.Collections.Generic;
+using System.Collections.Generic;
 using Data;
 using Runtime.ZoneGraphData;
 using Unity.Mathematics;
@@ -16,6 +16,9 @@ namespace Runtime
     //system together with zonegraph data
     //use shared component filter to filter by scenes
     //make registered zoneShape an entity with data.
+    /* Base for shapes that generate zones (port of UZoneShapeComponent). Derived classes provide sampled points per sub
+       shape, bounds and the lane profile; connectors (shape ends) are kept for future editor snapping/connection logic.
+       Points are referenced by ZoneShapeAuthoringComponent during baking. */
     [ExecuteAlways]
     public abstract class ZoneShape: MonoBehaviour//this can be authoring component
     {

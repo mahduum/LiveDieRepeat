@@ -9,6 +9,9 @@ using Random = Unity.Mathematics.Random;
 
 namespace BakeWorld
 {
+    /* Baking system that draws the built graph after every bake (Debug.DrawLine with 10 s duration):
+       magenta = raw shape points, random color arrows = lanes in travel direction, cyan = zone boundaries.
+       Not Burst compiled: Debug.DrawLine and string formatting are managed calls. */
     [WorldSystemFilter(WorldSystemFilterFlags.BakingSystem)]
     [UpdateAfter(typeof(ZoneGraphBuildSystem))]
     public partial struct ZoneGraphDebugSystem : ISystem
@@ -20,7 +23,6 @@ namespace BakeWorld
             state.RequireForUpdate<ZoneGraphDataSource>();
         }
 
-        [BurstCompile]
         public void OnUpdate(ref SystemState state)
         {
             //todo: how often to update? this will run only on editor updates, what if I need it constantly? how are beziers made in splines example?
@@ -41,6 +43,11 @@ namespace BakeWorld
             //on bake should read the interface
             //for all lanes:
             var zoneGraphData = SystemAPI.GetSingleton<ZoneGraphDataSource>();
+            // The storage is only created when ZoneGraphBuildSystem ran (it requires shape entities); .Value on a null blob crashes.
+            if (!zoneGraphData.Storage.IsCreated)
+            {
+                return;
+            }
             var allLanePointsLength = zoneGraphData.Storage.Value.LanePoints.Length;
             Debug.Log($"All lane points count: {allLanePointsLength}");
 
@@ -101,20 +108,20 @@ namespace BakeWorld
                 //todo get logic for finding next portion of data
             }
 
+            // Draw each zone's boundary as its own closed loop (previously one polyline ran through all zones,
+            // connecting the end of one zone to the start of the next).
             ref var boundaryPoints = ref zoneGraphData.Storage.Value.BoundaryPoints;
-            var boundaryPointsLength = boundaryPoints.Length;
-            if (boundaryPointsLength < 1) return;
-            for (int i = 1; i < boundaryPointsLength; i++)
+            ref var zones = ref zoneGraphData.Storage.Value.Zones;
+            for (int z = 0; z < zones.Length; z++)
             {
-                var previous = boundaryPoints[i - 1];
-                var current = boundaryPoints[i];
-                Debug.DrawLine(previous, current, Color.cyan, 10);//todo there is only internal boundary
+                var zone = zones[z];
+                if (zone.BoundaryPointsEnd - zone.BoundaryPointsBegin < 2) continue;
+                for (int i = zone.BoundaryPointsBegin + 1; i < zone.BoundaryPointsEnd; i++)
+                {
+                    Debug.DrawLine(boundaryPoints[i - 1], boundaryPoints[i], Color.cyan, 10);
+                }
+                Debug.DrawLine(boundaryPoints[zone.BoundaryPointsEnd - 1], boundaryPoints[zone.BoundaryPointsBegin], Color.cyan, 10);
             }
-            
-            //close bounds, for now it will not connect all ends but only last and first boundary point for each container.
-            var start = boundaryPoints[0];
-            var end = boundaryPoints[boundaryPointsLength - 1];
-            Debug.DrawLine(start, end, Color.cyan, 10);
 
             // for (int i = 0; i < laneLinks.Length; i++)
             // {

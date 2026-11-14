@@ -1,4 +1,4 @@
-﻿using System;
+using System;
 using Runtime.ZoneGraphData;
 using Unity.Entities;
 using UnityEngine;
@@ -7,6 +7,8 @@ using Object = UnityEngine.Object;
 
 namespace Data
 {
+    /* Source of lane descriptions for a shape. Lanes are listed from the shape's right edge to its left edge
+       (relative to the shape's own forward direction). */
     public interface IZoneLaneProfile
     {
         ZoneLaneDesc[] GetLaneDescriptions();
@@ -14,6 +16,7 @@ namespace Data
         Object GetSourceInstance();
     }
     
+    /* Reusable lane profile asset (port of FZoneLaneProfile). */
     [CreateAssetMenu(fileName = "LaneProfile", menuName = "ZoneGraph/LaneProfile", order = 0)]
     public class ZoneLaneProfile : ScriptableObject, IZoneLaneProfile
     {
@@ -56,6 +59,8 @@ namespace Data
         Backward
     }
     
+    /* One lane (or spacer when _direction is None) of a profile: width, travel direction relative to the shape, tags.
+       note: implementing IComponentData is not needed (it is only stored in blobs/arrays), harmless though. */
     [System.Serializable]
     public struct ZoneLaneDesc : IComponentData
     {

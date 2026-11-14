@@ -1,4 +1,4 @@
-﻿using System;
+using System;
 using System.Reflection;
 using Unity.Collections;
 using Unity.Collections.LowLevel.Unsafe;
@@ -9,6 +9,8 @@ using FieldInfo = System.Reflection.FieldInfo;
 
 namespace Runtime.CoreSystems
 {
+    /* Test receiver for CurrentLaneChangedSignal, only logs. OnCreate contains experiments for getting the system entity
+       (reflection on SystemHandle.m_Entity, raw memory reads) and adds EntitySignalRange buffers to itself. */
     public partial class NavSignalSystem : OneSignalSystem<CurrentLaneChangedSignal>//for various additional TSignals make generic
     {
         /*

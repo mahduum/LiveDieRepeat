@@ -11,9 +11,15 @@ using UnityEngine;
 
 namespace Runtime.ZoneGraphData
 {
+    /* Build-time helpers for the zone graph (port of Unreal's ZoneGraphBuilder / UE::ZoneShape::Utilities).
+       The live path is: AddShapeZoneData (per shape) -> ConnectLanes (once for all lanes) -> CopyToBlobArray. */
     public static class ZoneShapeUtilities
     {
-        /*todo don't need zone shape component, only need points*/
+        /*LEGACY / UNUSED (only called by ZoneGraphBuildSystem.Build, which is dead code). Superseded by AddShapeZoneData.
+          Known bugs if revived: boundary points are written at [count + i] while count is also incremented (writes every
+          other slot and overflows), zoneIndex is read from the pre-allocated Zones array (always the total count),
+          lane.PointsEnd is never set, and totalLanes also counts ZoneLaneDirection.None spacer lanes.
+          todo don't need zone shape component, only need points*/
         public static BlobAssetReference<ZoneGraphStorage> AppendZoneShapeToStorage(ZoneShape shape, List<ZoneShapeLaneInternalLink>/*out list*/ internalLinks/*,zone tags*/)
         {
             //todo work on shape connectors...
@@ -207,7 +213,14 @@ namespace Runtime.ZoneGraphData
             lanePointProgressionsArrayBuilder[pointsEnd - 1] = totalDistance;
         }
         
-        /*NOTE: This seems to be shape type (polygon or bezier) agnostic because it does not perform any tesselation*/
+        /*Appends one shape (= one zone) to the flat build lists:
+          1. Boundary: left edge forward then right edge backward, so the points form a closed outline.
+          2. Lanes: one lane per non-None ZoneLaneDesc. Lane descs are laid out from the shape's right edge (+Right * halfWidth)
+             towards the left edge, offset = halfWidth - (accumulated width + laneWidth/2). Backward lanes get their points
+             reversed and tangents negated so every lane is stored in its own travel direction.
+          3. Internal adjacent links between neighbouring lanes of the same spline (consumed later by ConnectLanes).
+          4. Progressions (distance along lane per point) and bounds.
+          NOTE: This seems to be shape type (polygon or bezier) agnostic because it does not perform any tesselation*/
         public static void AddShapeZoneData(
             ZoneShapeType shapeType,
             ref LaneProfileBlobAsset laneProfile,
@@ -295,7 +308,8 @@ namespace Runtime.ZoneGraphData
                     for (int j = shapePoints.Length - 1; j >= 0; j--)//adding points in reverse so they follow each other
                     {
                         var shapePoint = shapePoints[j];
-                        shapePoint.Position += shapePoint.Right * laneOffset;
+                        // normalized like the forward branch, otherwise a non-unit Right vector shifts backward lanes by a different amount
+                        shapePoint.Position += math.normalize(shapePoint.Right) * laneOffset;
                         lanePointsTemp.Add(shapePoint);
                     }
                 }
@@ -335,24 +349,24 @@ namespace Runtime.ZoneGraphData
                 CalculateLaneProgressions(lane.PointsBegin, lane.PointsEnd, lanePoints, lanePointProgressions);
             }
 
-            //Calculate bounds:
-            zone.Bounds = new MinMaxAABB();
+            //Calculate bounds (start from Empty, a default MinMaxAABB would always contain the world origin):
+            zone.Bounds = MinMaxAABB.Empty;
             for (int i = zone.BoundaryPointsBegin; i < zone.BoundaryPointsEnd; i++)
             {
                 zone.Bounds.Encapsulate(boundaryPoints[i]);
             }
 
             zones.Add(zone);
-            
-            foreach (var zoneData in zones)
-            {
-                storageBounds.Encapsulate(zoneData.Bounds);    
-            }
+
+            // previous zones were already encapsulated by earlier calls, only the new one is needed
+            storageBounds.Encapsulate(zone.Bounds);
 
             lanePointsTemp.Dispose();
         }
         
           
+        /*Appends the distance along the lane for every point of [pointsBegin, pointsEnd). Must be called once per lane,
+          in lane order, so that lanePointProgressions stays index-aligned with lanePoints.*/
         public static void CalculateLaneProgressions(int pointsBegin, int pointsEnd, in NativeList<float3> lanePoints, NativeList<float> lanePointProgressions)
         {
             float totalDistance = 0.0f;
@@ -364,7 +378,10 @@ namespace Runtime.ZoneGraphData
             lanePointProgressions.Add(totalDistance);
         }
 
-        /*Links to lanes within the same zone (spline shape), that is why they are internal*/
+        /*Links to lanes within the same zone (spline shape), that is why they are internal.
+          laneDescIndex indexes the profile (including None spacers), currentLaneIndex is the global lane index. Neighbouring
+          lane descs map to currentLaneIndex +/- 1 only because spacers are skipped (no lane is created for them), so a link
+          is only added when the neighbouring desc is a real lane.*/
         public static void AddAdjacentLaneLinks(int currentLaneIndex,
             int laneDescIndex, ref BlobArray<ZoneLaneDesc> laneDescriptions, NativeList<ZoneShapeLaneInternalLink> internalLinks)
         {
@@ -421,6 +438,13 @@ namespace Runtime.ZoneGraphData
             if ((laneDescIndex - 1) >= 0)
             {
                 var previousLaneDescription = laneDescriptions[laneDescIndex - 1];
+                // Same spacer check as for the next lane: a None desc creates no lane, so currentLaneIndex - 1 would point to
+                // an unrelated lane (the lane before the spacer, or even the last lane of the previous zone).
+                if (previousLaneDescription._direction == ZoneLaneDirection.None)
+                {
+                    return;
+                }
+
                 if (laneDescription._direction != previousLaneDescription._direction)
                 {
                     previousLinkFlags |= ZoneLaneLinkFlags.OppositeDirection;
@@ -439,6 +463,7 @@ namespace Runtime.ZoneGraphData
             }
         }
         
+        /*Key stored in the temporary link grid: start or end point of a lane.*/
         public struct LanePointID
         {
             public enum LaneExtremity : uint
@@ -457,6 +482,17 @@ namespace Runtime.ZoneGraphData
             }
         }
         
+        /*Builds ZoneGraphStorage.LaneLinks and fills LinksBegin/LinksEnd of every lane (port of FZoneGraphBuilder::ConnectLanes).
+          Per source lane, links are appended in this order:
+            1. internal links from AddAdjacentLaneLinks (adjacent lanes of the same spline),
+            2. lanes whose END touches our START in another zone      -> Incoming,
+               lanes whose START touches our START in the same zone   -> Adjacent | Splitting,
+            3. lanes whose START touches our END in another zone      -> Outgoing,
+               lanes whose END touches our END in the same zone       -> Adjacent | Merging,
+            4. if no internal adjacent links exist (polygons), same-zone lanes running side by side -> Adjacent Left/Right
+               (+ OppositeDirection).
+          "Touches" = within connectionTolerance, found through a temporary hash grid of all lane start/end points.
+          Returned list is Allocator.Temp.*/
         public static NativeList<ZoneLaneLinkData> ConnectLanes(NativeList<ZoneShapeLaneInternalLink> internalLinks,
             NativeList<ZoneLaneData> lanes,
             NativeList<float3> lanePoints,
@@ -478,7 +514,6 @@ namespace Runtime.ZoneGraphData
                 var link = internalLinks[linkIndex];
                 if (link.LaneIndex != previousLaneIndex /*take just first link*/)
                 {
-                    Debug.Log($"Adding link by lane, lane index: {link.LaneIndex}");
                     firstLinkByLane.Add(link.LaneIndex, linkIndex);
                     previousLaneIndex = link.LaneIndex;
                 }
@@ -556,16 +591,12 @@ namespace Runtime.ZoneGraphData
                     },
                     tempQueryResults);
 
-                string res = tempQueryResults.Length > 0 ? tempQueryResults[0].LaneIndex.ToString() : "-1";
-                Debug.Log(
-                    $"Touching source lane start point count: {tempQueryResults.Length}, lane index for first point: {res}");
                 // all the points close enough to current lane extremity that can be liked against
                 foreach (var laneID in tempQueryResults)
                 {
                     if (laneID.LaneIndex == laneIndex)
                     {
-                        //skip self
-                        Debug.LogWarning($"Skipped self lane index: {laneID.LaneIndex}");
+                        //skip self (always found, the grid contains our own start point)
                         continue;
                     }
 
@@ -622,10 +653,6 @@ namespace Runtime.ZoneGraphData
                         Extents = connectionToleranceExtent, 
                     },
                     tempQueryResults);
-                
-                res = tempQueryResults.Length > 0 ? tempQueryResults[0].LaneIndex.ToString() : "-1";
-                Debug.Log(
-                    $"Touching source lane end point count: {tempQueryResults.Length}, lane index for first point: {res}");
                 
                 // all the points close enough to current lane extremity that can be liked against
                 foreach (var laneID in tempQueryResults)
@@ -792,6 +819,9 @@ namespace Runtime.ZoneGraphData
                 lanes[laneIndex] = sourceLane;
             }
 
+            // The grid allocates Persistent native containers and was never disposed (leaked on every bake).
+            linkGrid.Dispose();
+
             return zoneLaneLinks;
         }
 
@@ -800,7 +830,8 @@ namespace Runtime.ZoneGraphData
             return (value >= min && value <= max);
         }
         
-        //todo make this extension method
+        /*Allocates destination in the blob and memcpy's the whole list into it.
+          todo make this extension method*/
         public static unsafe void CopyToBlobArray<T>(NativeList<T> source, ref BlobArray<T> destination, ref BlobBuilder blobBuilder) where T : unmanaged
         {
             BlobBuilderArray<T> arrayBuilder = blobBuilder.Allocate(

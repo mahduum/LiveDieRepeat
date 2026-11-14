@@ -1,4 +1,4 @@
-﻿using System;
+using System;
 using System.Linq;
 using Runtime.ZoneGraphNavigationSystems;
 using Unity.Collections;
@@ -31,12 +31,34 @@ namespace Runtime.CoreSystems
 then signalTypeQueryPair.Value.GetSingletonBuffer<EntitySignalRange>().AsParallel().
      */
 
+    /*
+     * SIGNAL SYSTEM (prototype port of Unreal Mass signals: UMassSignalSubsystem + UMassSignalProcessorBase)
+     * ----------------------------------------------------------------------------------------------------
+     * Idea: a sender system writes "entity X received signal S" and every receiver system subscribed to S processes
+     * those entities on its next update, grouped by archetype.
+     * Implementation here:
+     *   - senders keep two dynamic buffers on their own system entity: TSignal (e.g. CurrentLaneChangedSignal, one Entity per
+     *     element) and EntitySignalRange (which slice of the TSignal buffer holds entities of one archetype),
+     *   - SignalSystemBase.OnUpdate (receiver) queries all system entities having both buffers for each signal type,
+     *     concatenates them, splits them by archetype using the ranges and calls SignalEntities(entities, signalType).
+     * Known problems (prototype state):
+     *   - OneSignalSystem.GetEntitySignalQueries builds the map with a default-constructed NativeHashMap (not allocated,
+     *     Add throws) and is called several times per update,
+     *   - ranges are relative to each sender buffer, but are applied to the concatenation of all buffers (wrong as soon as
+     *     there are two senders); SignalEntities<T> always writes Begin = 0,
+     *   - buffers are never cleared, so the same entities are re-signalled every frame and the buffers grow forever,
+     *   - destroyed signalled entities make GetEntityStorageInfoLookup()[entity] throw,
+     *   - the system entity is obtained by reinterpreting SystemHandle as Entity (relies on internal layout).
+     * See the review notes for a more idiomatic ECS approach (enableable signal components).
+     */
+    /* Per signal type: how many entities and ranges were found in all sender buffers. */
     public struct SignalData
     {
         public int EntityCount;
         public int RangeCount;
     }
     
+    /* (archetype, signal) pair - currently unused. */
     public struct SignalArchetypeKey : IEquatable<SignalArchetypeKey>
     {
         public EntityArchetype Archetype;
@@ -64,9 +86,13 @@ then signalTypeQueryPair.Value.GetSingletonBuffer<EntitySignalRange>().AsParalle
         }
     }
 
+    /* Receiver base: derive and implement GetEntitySignalQueries (which signal buffers to read) and
+       SignalEntities (what to do with a batch of same-archetype entities that received a signal). */
     [RequireDerived]
     public abstract partial class SignalSystemBase : SystemBase
     {
+        /* Sender helper: appends entities to the TSignal buffer of the CALLING system's entity and records a range.
+           The calling system must have both a TSignal and an EntitySignalRange buffer on its system entity. */
         //TODO: MAKE THIS AS ROSLYN GENERATED CODE UTILITY TO USE INSIDE SIGNAL SENDING SYSTEMS:
         public static void SignalEntities<TSignal>(ref SystemState state, NativeList<Entity> entities) where TSignal : unmanaged, IBufferElementData
         {
@@ -93,6 +119,7 @@ then signalTypeQueryPair.Value.GetSingletonBuffer<EntitySignalRange>().AsParalle
             rangesBuffer.Add(new EntitySignalRange() {Begin = 0, End = signalBuffer.Length, IsProcessed = false});//this is incorrect.
         }
         
+        /* Experiment: reads raw component data of unknown type via DynamicComponentTypeHandle. Unused. */
         public static void RetrieveComponents(EntityManager entityManager, EntityQuery query, SystemBase system)
         {
             // Create ArchetypeChunks from the query
@@ -351,6 +378,7 @@ then signalTypeQueryPair.Value.GetSingletonBuffer<EntitySignalRange>().AsParalle
             }
         }
         
+        /* Older experimental variant of OnUpdate, unused. */
         private void OnUpdate2()
         {
             /*TODO consider but after measure performance changes since it is already called once I could have another system that used this instead of ranges.: 
@@ -493,6 +521,7 @@ then signalTypeQueryPair.Value.GetSingletonBuffer<EntitySignalRange>().AsParalle
     //Used when signals are being sent to indicate consistent range of same archetype entities
     //need ranges of the same archetype
     //make entity responsible for adding signals, get the entity components
+    /* [Begin, End) slice of a sender's signal buffer that contains entities of one archetype. */
     public struct EntitySignalRange : IBufferElementData
     {
         public bool IsProcessed;//todo remove field? //todo this is probably not needed
@@ -500,6 +529,7 @@ then signalTypeQueryPair.Value.GetSingletonBuffer<EntitySignalRange>().AsParalle
         public int End;
     }
     
+    /* Signal buffer element: "SignaledEntity changed its current lane" (Mass: UE::Mass::Signals::CurrentLaneChanged). */
     public struct CurrentLaneChangedSignal : IBufferElementData//may have entities of different archetypes
     {
         public Entity SignaledEntity;

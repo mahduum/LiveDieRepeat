@@ -6,8 +6,33 @@ using Unity.Entities;
 using Unity.Mathematics;
 using UnityEngine;
 
+/*
+ * ZONE GRAPH OVERVIEW (Unity ECS port of Unreal's ZoneGraph plugin)
+ * ------------------------------------------------------------------
+ * Authoring (edit time):
+ *   ZoneShape (MonoBehaviour: ZoneSplineShape / ZoneDreamteckSplineShape / ZonePolygonShape) samples its curve into
+ *   ZoneShapePoint lists and owns a lane profile (IZoneLaneProfile = list of ZoneLaneDesc: width + direction + tags).
+ *   ZoneShapeAuthoringComponent bakes every sub shape into its own entity with:
+ *     DynamicBuffer<ZoneShapePoint>, LaneProfileComponent (blob), RegisteredShapeComponent, HashGrid2dBoundsComponent.
+ *   ZoneGraphDataAuthoring bakes one entity with ZoneGraphDataSource (holds the final storage blob).
+ *
+ * Baking (BakeWorld/*, baking systems):
+ *   ZoneGraphBuildSystem iterates all shape entities and appends them to flat lists (ZoneShapeUtilities.AddShapeZoneData):
+ *     every shape -> one ZoneData (zone), every non-None lane desc -> one ZoneLaneData (lane) with its own points.
+ *   ZoneShapeUtilities.ConnectLanes then creates ZoneLaneLinkData between lanes (adjacent / incoming / outgoing ...)
+ *   and everything is packed into a single ZoneGraphStorage blob stored on ZoneGraphDataSource.
+ *
+ * Runtime:
+ *   ZoneGraphQuery reads the storage blob (nearest lane, linked lanes, segment at distance...).
+ *   Agents keep ZoneGraphLaneLocationFragment / ZoneGraphCachedLaneFragment / ZoneGraphShortPath (Mass fragments ported
+ *   to IComponentData) and ZoneGraphPathFollowSystem moves them and raises signals (see Runtime/CoreSystems).
+ *
+ * All "Begin/End" pairs below are index ranges into the flat arrays of ZoneGraphStorage, End is exclusive (one past last).
+ */
 namespace Runtime.ZoneGraphData
 {
+    /* One zone = one baked shape (a spline road segment or a polygon intersection).
+       Owns a contiguous range of boundary points and a contiguous range of lanes in ZoneGraphStorage. */
     public struct ZoneData
     {
         public int BoundaryPointsBegin;//it is only needed to build storage and later for debug
@@ -20,14 +45,18 @@ namespace Runtime.ZoneGraphData
         //masktags
     }
 
+    /* One lane of a zone. Lane points are already ordered in the lane's travel direction (backward lanes are reversed
+       at build time), so index PointsBegin is always the lane start and PointsEnd - 1 the lane end. */
     public struct ZoneLaneData
     {
         public float Width;
-        /*Indices range to all LanePoints in storage*/
+        /*Range into ZoneGraphStorage.LanePoints / LaneTangentVectors / LaneUpVectors / LanePointProgressions (all parallel arrays)*/
         public int PointsBegin;
         public int PointsEnd;//blob pointer?
+        /*Range into ZoneGraphStorage.LaneLinks, filled by ZoneShapeUtilities.ConnectLanes*/
         public int LinksBegin;
         public int LinksEnd;
+        /*Index of the owning ZoneData in ZoneGraphStorage.Zones*/
         public int ZoneIndex;
 
         //tags
@@ -56,6 +85,8 @@ namespace Runtime.ZoneGraphData
         OppositeDirection	= 1 << 4,	// Opposition direction than current lane
     };
     
+    /* Directed connection from the lane that owns it (via its LinksBegin/End range) to DestinationLaneIndex
+       (a global index into ZoneGraphStorage.Lanes). */
     public struct ZoneLaneLinkData
     {
         public int DestinationLaneIndex;
@@ -85,6 +116,7 @@ namespace Runtime.ZoneGraphData
         }
     }
 
+    /* Query result form of ZoneLaneLinkData: same link but with a full lane handle (lane index + storage handle). */
     public struct ZoneGraphLinkedLane
     {
         public ZoneGraphLaneHandle DestinationLaneHandle;
@@ -97,7 +129,9 @@ namespace Runtime.ZoneGraphData
         }
     }
     
-    /*Point in a lane, consider using it not only as a baking type*/
+    /*Sampled point of a shape curve (world space). Baked as a dynamic buffer on every shape entity and used as the
+     source for lane points: lane point = Position + normalize(Right) * laneOffset. Tangent is not required to be normalized.
+     Consider using it not only as a baking type*/
     //[BakingType]
     public struct ZoneShapePoint : IBufferElementData
     {
@@ -177,6 +211,7 @@ namespace Runtime.ZoneGraphData
      - `FindNearestLocationOnLane` for follow path system `UMassZoneGraphPathFollowProcessor`
      with chunk filter `FMassSimulationVariableTickChunkFragment::ShouldTickChunkThisFrame`
      it writes data to it when we are finished with short or cached path.*/
+    /* A point on a lane: which lane, which segment (global lane point index of the segment start) and how far along the lane. */
     public struct ZoneGraphLaneLocation
     {
         public float3 Position;

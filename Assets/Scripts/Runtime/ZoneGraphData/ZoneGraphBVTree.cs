@@ -5,6 +5,11 @@ using UnityEngine;
 
 namespace Runtime
 {
+    /* Port of Unreal's FZoneGraphBVTree (NOT USED YET, meant to speed up FindNearestLane over zone bounds).
+       Bounds are quantized to ushort relative to the total bounds, the tree is stored flattened depth first:
+       leaf nodes have Index >= 0 (= zone index), branch nodes have Index < 0 where -Index is the number of nodes to skip
+       to reach the next sibling when the query does not overlap the branch.
+       Uses a managed List, so it cannot live in the storage blob yet (todo: build into a BlobArray<ZoneGraphBVNode>). */
     public struct ZoneGraphBvTree
     {
         /*Quantization origin*/
@@ -79,8 +84,12 @@ namespace Runtime
         Bounds CalcWorldBounds(ZoneGraphBVNode node)
         {
             float unquantizedScale = _quantizationScale > float.Epsilon ? 1.0f / _quantizationScale : 0.0f; // Scale from quantized to unquantized coordinates.
-            return new Bounds(_origin + new float3(node.MinX * unquantizedScale, node.MinY * unquantizedScale, node.MinZ* unquantizedScale), 
-                new float3(node.MaxX * unquantizedScale, node.MaxY * unquantizedScale, node.MaxZ * unquantizedScale) - _origin);
+            // Bounds(center, size) constructor was fed min as center and (max - origin) as size; build from min/max instead.
+            var result = new Bounds();
+            result.SetMinMax(
+                _origin + new float3(node.MinX, node.MinY, node.MinZ) * unquantizedScale,
+                _origin + new float3(node.MaxX, node.MaxY, node.MaxZ) * unquantizedScale);
+            return result;
         }
 
         public ZoneGraphBVNode CreateNodeFromBounds(Bounds bounds)
@@ -169,6 +178,10 @@ namespace Runtime
                 int nextSiblingIndexOffset = outNodes.Count - currentNodeIndex;//todo outNodes.Count at this point is direct index of the next sibling, maybe this would be less complex to use?
                 //this index is used to traverse flattened array as though it was a b-tree
                 node.Index = -nextSiblingIndexOffset;
+                // ZoneGraphBVNode is a struct: the node was added to the list BEFORE the offset was known, so the copy in the
+                // list must be overwritten. Without this every branch node kept the (non-negative) zone index of its first item,
+                // was treated as a leaf by Query and the skip offsets were never used.
+                outNodes[currentNodeIndex] = node;
             }
         }
 

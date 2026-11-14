@@ -1,7 +1,8 @@
-﻿using UnityEngine;
+using UnityEngine;
 
 namespace Runtime.ZoneGraphData
 {
+    /* Index of a zone in ZoneGraphStorage.Zones (uint.MaxValue = invalid). */
     public struct ZoneHandle
     {
         public static readonly ZoneHandle Invalid = new ZoneHandle { Index = InvalidIndex };
@@ -20,6 +21,7 @@ namespace Runtime.ZoneGraphData
         public override int GetHashCode() => Index.GetHashCode();
     }
     
+    /* A single tag = bit index (0..31) in ZoneGraphTagMask. Tags describe who may use a lane (cars, pedestrians...). */
     public struct ZoneGraphTag
     {
         public static readonly ZoneGraphTag None = new ZoneGraphTag { Bit = NoneValue };
@@ -56,6 +58,7 @@ namespace Runtime.ZoneGraphData
         MaxTagIndex = MaxTags - 1,
     }
     
+    /* Set of up to 32 tags stored as bits. */
     public struct ZoneGraphTagMask
     {
         public static readonly ZoneGraphTagMask All = new ZoneGraphTagMask { Mask = uint.MaxValue };
@@ -120,6 +123,8 @@ namespace Runtime.ZoneGraphData
         public static ZoneGraphTagMask operator ~(ZoneGraphTagMask mask) => new ZoneGraphTagMask(~mask.Mask);
     }
     
+    /* Lane filter used by queries: passes when the lane has any of AnyTags, all of AllTags and none of NotTags
+       (an empty mask disables that part of the test). */
     public struct ZoneGraphTagFilter
     {
         public ZoneGraphTagMask AnyTags;
@@ -140,6 +145,7 @@ namespace Runtime.ZoneGraphData
             => lhs.AnyTags != rhs.AnyTags || lhs.AllTags != rhs.AllTags || lhs.NotTags != rhs.NotTags;
     }
     
+    /* Editor/settings description of a tag (name + debug color). Managed (string), not for components. */
     public struct ZoneGraphTagInfo
     {
         public string Name;

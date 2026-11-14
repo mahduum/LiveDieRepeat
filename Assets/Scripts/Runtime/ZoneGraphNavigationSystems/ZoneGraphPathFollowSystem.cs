@@ -1,4 +1,4 @@
-﻿using Runtime.CoreSystems;
+using Runtime.CoreSystems;
 using Runtime.ZoneGraphNavigationData;
 using Runtime.ZoneGraphData;
 using Unity.Burst;
@@ -9,7 +9,11 @@ using Unity.Transforms;
 
 namespace Runtime.ZoneGraphNavigationSystems
 {
-    /*This system updates the transform given short path and signals other systems or entities (see what to choose)
+    /* CURRENT STATE: prototype. It does not move anything yet, it signals CurrentLaneChangedSignal for EVERY entity with a
+       ZoneGraphLaneLocationFragment every frame to exercise the signal system. Note SignalSystemBase.SignalEntities also
+       expects an EntitySignalRange buffer on this system entity, which is never added here (GetBuffer will throw).
+
+       This system updates the transform given short path and signals other systems or entities (see what to choose)
      when the short path is done or lane has changed. These other systems/tasks need to replenish the short path fragment data
      for the further movement to be possible. */
 

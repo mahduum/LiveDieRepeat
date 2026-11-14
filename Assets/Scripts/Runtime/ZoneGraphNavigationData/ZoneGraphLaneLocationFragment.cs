@@ -25,6 +25,8 @@ namespace Runtime.ZoneGraphNavigationData
     //     }
     // }
 
+    /* Agent component: the last short path request (what the agent wants to do on its current lane).
+       Kept so the request can be re-issued when the cached lane changes. */
     public struct FMassZoneGraphPathRequestFragment : IComponentData
     {
         // Short path request handle to current lane
@@ -36,6 +38,8 @@ namespace Runtime.ZoneGraphNavigationData
         }
     }
     
+    /* Agent component: where the agent is on the zone graph (lane + distance along it). Written by the path follow
+       system as the agent advances; a change of LaneHandle is what triggers CurrentLaneChangedSignal. */
     public struct ZoneGraphLaneLocationFragment : IComponentData
     {
         /** Handle to current lane. */
@@ -49,22 +53,31 @@ namespace Runtime.ZoneGraphNavigationData
     }
     
     //todo cached lane and functions
-    
+
+    /* Agent component: a small local copy (max 5 points) of the part of the current lane around the agent, so that
+       steering does not have to read the big storage blob every frame (port of FMassZoneGraphCachedLaneFragment).
+       Rebuilt by CacheLaneData only when the requested distance range leaves the cached range. */
     public struct ZoneGraphCachedLaneFragment : IComponentData
     {
         public const int MaxPoints = 5;//6?
-    
+
         public float LaneLength;
         public Int16Real LaneWidth;
+        /* Total width of adjacent lanes to the left / right (free space the agent could use for avoidance). */
         public Int16Real LaneLeftSpace;
         public Int16Real LaneRightSpace;
+        /* Incremented every time the cache is rebuilt, lets users detect that their indices into the cache are stale. */
         public ushort CacheID;
         public byte NumPoints;
-    
+
         public ZoneGraphLaneHandle LaneHandle;
-        public NativeArray<float3> LanePoints; // Equivalent to TStaticArray<FVector, MaxPoints>
-        public NativeArray<Snorm8Vector2D> LaneTangentVectors; // Equivalent to TStaticArray<Snorm8Vector2D, MaxPoints>
-        public NativeArray<Int16Real10> LanePointProgressions; // Equivalent to TStaticArray<Int16Real10, MaxPoints>
+        // FixedList (inline storage) instead of NativeArray: Unreal uses TStaticArray here. The NativeArray fields were
+        // never allocated (every access would throw) and a per-entity NativeArray would need manual allocation/disposal.
+        // FixedList64Bytes<float3> fits exactly MaxPoints (5) points, the 32 byte lists fit 15 two-byte elements.
+        public FixedList64Bytes<float3> LanePoints; // Equivalent to TStaticArray<FVector, MaxPoints>
+        /* Tangents on the ground plane, packed with Snorm8Vector2D.FromXZ (Unity ground plane is XZ, Unreal's is XY). */
+        public FixedList32Bytes<Snorm8Vector2D> LaneTangentVectors; // Equivalent to TStaticArray<Snorm8Vector2D, MaxPoints>
+        public FixedList32Bytes<Int16Real10> LanePointProgressions; // Equivalent to TStaticArray<Int16Real10, MaxPoints>
     
         public void Reset()
         {
@@ -72,8 +85,19 @@ namespace Runtime.ZoneGraphNavigationData
             LaneLength = 0.0f;
             LaneWidth = new Int16Real(0.0f);
             NumPoints = 0;
+            LanePoints.Clear();
+            LaneTangentVectors.Clear();
+            LanePointProgressions.Clear();
         }
-    
+
+        private void AddCachedPoint(ref ZoneGraphStorage zoneGraphStorage, int pointIndex)
+        {
+            LanePoints.Add(zoneGraphStorage.LanePoints[pointIndex]);
+            LaneTangentVectors.Add(Snorm8Vector2D.FromXZ(zoneGraphStorage.LaneTangentVectors[pointIndex]));
+            LanePointProgressions.Add(new Int16Real10(zoneGraphStorage.LanePointProgressions[pointIndex]));
+        }
+
+        /* Copies the lane section [currentDistance, targetDistance] (+ inflateDistance on both sides) into the cache. */
         public void CacheLaneData(ref ZoneGraphStorage zoneGraphStorage, ZoneGraphLaneHandle currentLaneHandle,
                                    float currentDistanceAlongLane, float targetDistanceAlongLane, float inflateDistance)
         {
@@ -108,11 +132,7 @@ namespace Runtime.ZoneGraphNavigationData
                 NumPoints = (byte)laneNumPoints;
                 for (int index = 0; index < NumPoints; index++)
                 {
-                    LanePoints[index] = zoneGraphStorage.LanePoints[lane.PointsBegin + index];
-
-                    var tangentVector = zoneGraphStorage.LaneTangentVectors[lane.PointsBegin + index];
-                    LaneTangentVectors[index] = new Snorm8Vector2D(new float2(tangentVector.x, tangentVector.y));
-                    LanePointProgressions[index] = new Int16Real10(zoneGraphStorage.LanePointProgressions[lane.PointsBegin + index]);
+                    AddCachedPoint(ref zoneGraphStorage, lane.PointsBegin + index);
                 }
             }
             else
@@ -136,16 +156,13 @@ namespace Runtime.ZoneGraphNavigationData
     
                 for (int index = 0; index < NumPoints; index++)
                 {
-                    if ((startSegmentIndex + index) >= lane.PointsBegin && (startSegmentIndex + index) < lane.PointsEnd)
+                    // condition was inverted (threw for every VALID index)
+                    if ((startSegmentIndex + index) < lane.PointsBegin || (startSegmentIndex + index) >= lane.PointsEnd)
                     {
                         throw new IndexOutOfRangeException("Segment index is outside points range.");
                     }
 
-                    LanePoints[index] = zoneGraphStorage.LanePoints[startSegmentIndex + index];
-
-                    var tangentVector = zoneGraphStorage.LaneTangentVectors[startSegmentIndex + index];
-                    LaneTangentVectors[index] = new Snorm8Vector2D(new float2(tangentVector.x, tangentVector.y));
-                    LanePointProgressions[index] = new Int16Real10(zoneGraphStorage.LanePointProgressions[startSegmentIndex + index]);
+                    AddCachedPoint(ref zoneGraphStorage, startSegmentIndex + index);
                 }
             }
     
@@ -201,7 +218,8 @@ namespace Runtime.ZoneGraphNavigationData
         {
             float t = GetInterpolationTimeOnSegment(segmentIndex, distanceAlongPath);
             outPoint = math.lerp(LanePoints[segmentIndex], LanePoints[segmentIndex + 1], t);
-            outTangent = new float3(math.lerp(LaneTangentVectors[segmentIndex].Get(), LaneTangentVectors[segmentIndex + 1].Get(), t), 0.0f);
+            // tangents are stored as XZ (ground plane), not XY
+            outTangent = math.lerp(LaneTangentVectors[segmentIndex].ToXZ(), LaneTangentVectors[segmentIndex + 1].ToXZ(), t);
         }
     
         public float3 InterpolatePointOnSegment(int segmentIndex, float distanceAlongPath)
@@ -221,7 +239,7 @@ namespace Runtime.ZoneGraphNavigationData
             if (NumPoints == 1)
             {
                 outPoint = LanePoints[0];
-                outTangent = new float3(LaneTangentVectors[0].Get(), 0.0f);
+                outTangent = LaneTangentVectors[0].ToXZ();
                 return;
             }
     
@@ -251,9 +269,11 @@ namespace Runtime.ZoneGraphNavigationData
         }
     }
     
+    /* One point of the short path an agent is currently following. */
     public struct MassZoneGraphPathPoint
     {
         public float3 Position;
+        /* Ground plane tangent, use Snorm8Vector2D.FromXZ / ToXZ. */
         public Snorm8Vector2D Tangent;
         public Int16Real10 DistanceAlongLane;
         public Int16Real Distance;
@@ -261,14 +281,17 @@ namespace Runtime.ZoneGraphNavigationData
         public byte bIsLaneExtrema;
     }
     
+    /* Agent component: the few points (max 3) the agent is currently moving through, built from the cached lane by
+       RequestPath / RequestStand (both still stubs). When IsDone() the path must be replenished (see ZoneGraphPathFollowSystem). */
     public struct ZoneGraphShortPath : IComponentData
     {
         public const int MaxPoints = 3;
-    
+
         public ZoneGraphLaneHandle DebugLaneHandle;
         public ZoneGraphLaneHandle NextLaneHandle;
         public float ProgressDistance;
-        public NativeArray<MassZoneGraphPathPoint> Points;
+        // FixedList instead of a never-allocated NativeArray, 64 bytes hold exactly MaxPoints (3) path points.
+        public FixedList64Bytes<MassZoneGraphPathPoint> Points;
         public ZoneLaneLinkType NextExitLinkType;
         public byte NumPoints;
         //public EMassMovementAction EndOfPathIntent;

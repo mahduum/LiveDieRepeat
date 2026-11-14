@@ -2,6 +2,8 @@ using System;
 
 namespace Runtime.ZoneGraphData
 {
+    /* Identifies one ZoneGraphStorage (Unreal supports one storage per streamed level). Generation 0 means invalid.
+       ZoneGraphBuildSystem currently builds a single storage and assigns it (index 0, generation 1). */
     public struct ZoneGraphDataHandle : IEquatable<ZoneGraphDataHandle>
     {
         public static readonly uint InvalidGeneration = 0;
@@ -55,6 +57,7 @@ namespace Runtime.ZoneGraphData
     }
     
     
+    /* Global reference to a lane: index into ZoneGraphStorage.Lanes + which storage it belongs to. */
     public struct ZoneGraphLaneHandle : IEquatable<ZoneGraphLaneHandle>
     {
         public int Index { get; set; }

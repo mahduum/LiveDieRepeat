@@ -1,4 +1,4 @@
-﻿using Runtime.ZoneGraphNavigationData;
+using Runtime.ZoneGraphNavigationData;
 using Unity.Burst;
 using Unity.Collections;
 using Unity.Collections.LowLevel.Unsafe;
@@ -9,6 +9,8 @@ namespace Runtime.CoreSystems
 {
     /*Signal processor is tied to a particular buffer? no, each system can process the same signal in a different way.
      In fact, one single system processes various signals in the same way.*/
+    /* Experiment: interface based (ISystem friendly) alternative to the SignalSystemBase class hierarchy. Disabled
+       (OnUpdate returns immediately). */
     public interface ISignalProcessor
     {
         void OnSignalReceived(NativeArray<Entity> signalledEntities);
