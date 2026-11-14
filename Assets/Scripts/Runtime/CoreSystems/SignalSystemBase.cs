@@ -81,7 +81,10 @@ then signalTypeQueryPair.Value.GetSingletonBuffer<EntitySignalRange>().AsParalle
         
         public static void SignalEntities<TSignal>(ref SystemState state, NativeList<TSignal> entities) where TSignal : unmanaged, IBufferElementData
         {
+            //todo first clear the buffer, but not here, for all unprocessed ranges, will need to 
+            //...
             var signalBuffer = state.EntityManager.GetBuffer<TSignal>(state.SystemHandle);
+            //todo add signal buffer exist check
             signalBuffer.AddRange(
                 entities.AsArray()
             );
@@ -256,7 +259,7 @@ then signalTypeQueryPair.Value.GetSingletonBuffer<EntitySignalRange>().AsParalle
                     var sameArchetypeSignals = signalEntities.Slice(range.Begin, range.End - range.Begin);
                     var archetype = GetEntityStorageInfoLookup()[signalEntities[range.Begin]].Chunk.Archetype;
                     signalArchetypeSlicesMap.Add(archetype, sameArchetypeSignals);
-                    range.IsProcessed = true;
+                    range.IsProcessed = true;//todo this is probably not needed
                     signalRanges[index] = range;
                 }
                 
@@ -288,6 +291,11 @@ then signalTypeQueryPair.Value.GetSingletonBuffer<EntitySignalRange>().AsParalle
                     //send signal for each archetype separately:
                     SignalEntities(signals, signalTypeQueryPair.Key);
                 }
+                
+                // TODO: when clearing buffers, for all unprocessed ranges, must update ranges of what was removed sooner in the list
+                // for example, 
+                
+                
                 // DEPRECATED (keeping for reference):
                 //
                 // var rangesBegin = 0;
@@ -487,7 +495,7 @@ then signalTypeQueryPair.Value.GetSingletonBuffer<EntitySignalRange>().AsParalle
     //make entity responsible for adding signals, get the entity components
     public struct EntitySignalRange : IBufferElementData
     {
-        public bool IsProcessed;//todo remove field?
+        public bool IsProcessed;//todo remove field? //todo this is probably not needed
         public int Begin;
         public int End;
     }

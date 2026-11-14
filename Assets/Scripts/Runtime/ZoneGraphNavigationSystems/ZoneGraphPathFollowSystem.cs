@@ -31,6 +31,8 @@ namespace Runtime.ZoneGraphNavigationSystems
         [BurstCompile]
         public void OnUpdate(ref SystemState state)
         {
+            // TODO: first clear processed ranges (here or in base), when clearing buffers, for all unprocessed ranges, must update ranges of what was removed sooner in the list
+            
             //This will get the individual buffer for this system entity, if we want this system to be able to send signals this way, it must have this buffer on it.
             var signalEntities = new NativeList<CurrentLaneChangedSignal>(state.WorldUpdateAllocator);
             
