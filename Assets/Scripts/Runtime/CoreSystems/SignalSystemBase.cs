@@ -116,7 +116,7 @@ then signalTypeQueryPair.Value.GetSingletonBuffer<EntitySignalRange>().AsParalle
                     DynamicComponentTypeHandle typeHandle = system.GetDynamicComponentTypeHandle(componentType);
 
                     // If the chunk has this component type
-                    if (chunk.Has(typeHandle))
+                    if (chunk.Has(ref typeHandle))
                     {
                         // Get raw component data, when I don't know the type, 
                         var componentDataArray = chunk.GetDynamicComponentDataArrayReinterpret<Entity>(
