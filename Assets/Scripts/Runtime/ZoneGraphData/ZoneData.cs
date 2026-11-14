@@ -107,10 +107,6 @@ namespace Runtime.ZoneGraphData
         public float3 Right;
     }
 
-    public class LookUpHashGrid2d : ICleanupComponentData
-    {
-        public NativeHierarchicalHashGrid2D<Entity> Grid;
-    }
 
     /*Represents a location where shapes can be connected together.
      Belongs to array on a single ZoneShape. In Spline type only start and end point
