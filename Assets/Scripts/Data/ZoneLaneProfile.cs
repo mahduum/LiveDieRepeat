@@ -85,5 +85,9 @@ namespace Data
         {
             return !(laneDescLeft == laneDescRight);
         }
+
+        public override bool Equals(object obj) => obj is ZoneLaneDesc other && this == other;
+        public override int GetHashCode() => System.HashCode.Combine((int)_direction, _tags.Mask);
+        // width is compared approximately, so it is left out of the hash on purpose
     }
 }

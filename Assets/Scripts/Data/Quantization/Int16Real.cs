@@ -33,6 +33,8 @@ namespace Data.Quantization
         public static bool operator >=(Int16Real lhs, Int16Real rhs) => lhs._value >= rhs._value;
         public static bool operator ==(Int16Real lhs, Int16Real rhs) => lhs._value == rhs._value;
         public static bool operator !=(Int16Real lhs, Int16Real rhs) => lhs._value != rhs._value;
+        public override bool Equals(object obj) => obj is Int16Real other && other._value == _value;
+        public override int GetHashCode() => _value.GetHashCode();
     }
     
     public struct Int16Real10
@@ -63,6 +65,8 @@ namespace Data.Quantization
         public static bool operator >=(Int16Real10 lhs, Int16Real10 rhs) => lhs._value >= rhs._value;
         public static bool operator ==(Int16Real10 lhs, Int16Real10 rhs) => lhs._value == rhs._value;
         public static bool operator !=(Int16Real10 lhs, Int16Real10 rhs) => lhs._value != rhs._value;
+        public override bool Equals(object obj) => obj is Int16Real10 other && other._value == _value;
+        public override int GetHashCode() => _value.GetHashCode();
     }
     
     /* Vector which components are in range [-1..1], encoded in signed bytes. */

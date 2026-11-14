@@ -1,4 +1,4 @@
-﻿using System;
+using System;
 using Unity.Collections;
 using Unity.Entities;
 using Unity.Mathematics;
@@ -316,11 +316,6 @@ namespace Runtime.ZoneGraphData
                 outDistanceSqr = 0f;
             }
 
-            if (result.bValid == false)
-            {
-                Debug.LogError("No lane found, probably missing tag data.");
-            }
-            
             return result.bValid;
         }
     }

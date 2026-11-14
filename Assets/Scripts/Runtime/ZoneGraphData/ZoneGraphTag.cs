@@ -50,6 +50,8 @@ namespace Runtime.ZoneGraphData
     
         public static bool operator ==(ZoneGraphTag lhs, ZoneGraphTag rhs) => lhs.Bit == rhs.Bit;
         public static bool operator !=(ZoneGraphTag lhs, ZoneGraphTag rhs) => lhs.Bit != rhs.Bit;
+        public override bool Equals(object obj) => obj is ZoneGraphTag other && other.Bit == Bit;
+        public override int GetHashCode() => Bit.GetHashCode();
     }
     
     public enum ZoneGraphTags
@@ -116,6 +118,8 @@ namespace Runtime.ZoneGraphData
     
         public static bool operator ==(ZoneGraphTagMask lhs, ZoneGraphTagMask rhs) => lhs.Mask == rhs.Mask;
         public static bool operator !=(ZoneGraphTagMask lhs, ZoneGraphTagMask rhs) => lhs.Mask != rhs.Mask;
+        public override bool Equals(object obj) => obj is ZoneGraphTagMask other && other.Mask == Mask;
+        public override int GetHashCode() => Mask.GetHashCode();
     
         // For bitwise operations
         public static ZoneGraphTagMask operator &(ZoneGraphTagMask lhs, ZoneGraphTagMask rhs) => new ZoneGraphTagMask(lhs.Mask & rhs.Mask);
@@ -143,6 +147,9 @@ namespace Runtime.ZoneGraphData
     
         public static bool operator !=(ZoneGraphTagFilter lhs, ZoneGraphTagFilter rhs)
             => lhs.AnyTags != rhs.AnyTags || lhs.AllTags != rhs.AllTags || lhs.NotTags != rhs.NotTags;
+
+        public override bool Equals(object obj) => obj is ZoneGraphTagFilter other && this == other;
+        public override int GetHashCode() => System.HashCode.Combine(AnyTags.Mask, AllTags.Mask, NotTags.Mask);
     }
     
     /* Editor/settings description of a tag (name + debug color). Managed (string), not for components. */

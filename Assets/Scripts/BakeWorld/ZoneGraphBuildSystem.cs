@@ -63,6 +63,17 @@ namespace BakeWorld
                 NativeArray<ZoneShapePoint> points = state.EntityManager.GetBuffer<ZoneShapePoint>(entity).ToNativeArray(Allocator.Temp);
                 ZoneShapeType shapeType =
                     state.EntityManager.GetComponentData<RegisteredShapeComponent>(entity).ShapeType;
+
+                if (shapeType == ZoneShapeType.Polygon && state.EntityManager.HasBuffer<ZoneShapePathRange>(entity))
+                {
+                    // whole polygon (all its paths) is one zone
+                    NativeArray<ZoneShapePathRange> paths = state.EntityManager.GetBuffer<ZoneShapePathRange>(entity).ToNativeArray(Allocator.Temp);
+                    ZoneShapeUtilities.AddPolygonZoneData(
+                        ref laneProfile, points, paths, boundaryPoints, zones, lanes, lanePoints, laneTangentVectors,
+                        laneUpVectors, lanePointProgressions, ref storageBounds, internalLinks);
+                    continue;
+                }
+
                 ZoneShapeUtilities.AddShapeZoneData(
                     shapeType,
                     ref laneProfile,
@@ -149,43 +160,6 @@ namespace BakeWorld
 
             ref var builtStorage = ref storageBlobAssetReference.Value;
             Debug.Log($"Built zone graph: zones ({builtStorage.Zones.Length}), lanes ({builtStorage.Lanes.Length}), boundary points ({builtStorage.BoundaryPoints.Length}), lane points ({builtStorage.LanePoints.Length}), links ({builtStorage.LaneLinks.Length})");
-        }
-        
-        //private //todo to hash grid registration.
-        //NOTE: registered component has its cell location!
-        //todo for now only one data object
-        /* LEGACY / UNUSED: early managed prototype of the build. It iterates an always-empty set and calls
-           ZoneShapeUtilities.AppendZoneShapeToStorage, which has indexing bugs (see there). Kept only for reference. */
-        public static void Build(ZoneGraphDataAuthoring zoneGraphDataAuthoring)//zone graph data will have asset reference
-        {
-            HashSet<ZoneShape> _registeredShapeComponents = new HashSet<ZoneShape>();
-            foreach (ZoneShape registeredShapeComponent in _registeredShapeComponents)//todo make solution when system builds it at runtime, make entity versions of zone datas
-            {
-                //if (zoneGraphData.gameObject.scene != registeredShapeComponent.gameObject.scene) continue;//todo group by levels/streamable loadable sections or scenes
-                List<ZoneShapeLaneInternalLink> internalLinks = new List<ZoneShapeLaneInternalLink>();
-                BlobAssetReference<ZoneGraphStorage> zoneStorageRef =
-                    ZoneShapeUtilities.AppendZoneShapeToStorage(registeredShapeComponent, internalLinks);
-                
-                //todo ConnectLanes(InternalLinks, OutZoneStorage);
-                
-                //todo: ConnectLanes(), add connectors to hash grid
-                
-                //todo build storage BVTree Blob asset Pointer?
-                //NOTE: node has positive index that is index to the ZoneData, negative index is sibling index in a tree
-                /*
-                 * BlobPtr<Node> Node; -> set each node to point to a specific element in array:
-                 * BlobArray<
-                 * flatten the built tree while setting pointers:
-                 * var arrayBuilder = builder.Allocate(ref nodes, 10);
-                 * builder.SetPointer(ref Node, ref arrayBuilder[2]);//set a particular node to point to specific array element.
-                 * struct FriendList
-                    {
-                        public BlobPtr<Node> BestNode;
-                        public BlobArray<Node> Nodes;
-                    }
-                    or simply array of nodes that are sorted in specific order
-                 */
-            }
         }
             
     }

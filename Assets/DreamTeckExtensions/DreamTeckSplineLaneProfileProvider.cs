@@ -1,4 +1,4 @@
-﻿using System;
+using System;
 using System.Collections.Generic;
 using System.Linq;
 using Data;
@@ -18,6 +18,9 @@ namespace DreamTeckExtensions
         public int _lanesCount;//modify list when it changes, set lanes width within external channel width, for now simple equal distribution
     }
     
+    /* Lane profile for a Dreamteck road: lanes are defined per SplineMesh channel (_splineChannelLaneDatas) and flattened
+       into one profile, ordered like the channels. _allLanes is rebuilt in OnValidate (editor), so it is null until the
+       component has been validated once. */
     public class DreamTeckSplineLaneProfileProvider : MonoBehaviour, IZoneLaneProfile
     {
         [SerializeField] private SplineComputer _splineComputer;//to get spline shape
@@ -68,7 +71,11 @@ namespace DreamTeckExtensions
             }
 
             //if (_splineChannelLaneDatas.Count)
-            _allLanes = _splineChannelLaneDatas.SelectMany(data => data?._channelLanes).ToArray();
+            // channels without lane data contribute no lanes (SelectMany threw on a null list before)
+            _allLanes = _splineChannelLaneDatas
+                .Where(data => data?._channelLanes != null)
+                .SelectMany(data => data._channelLanes)
+                .ToArray();
         }
 
         private ZoneLaneDesc[] _allLanes = null;
@@ -81,6 +88,7 @@ namespace DreamTeckExtensions
         public float GetLanesTotalWidth()
         {
             float totalWidth = 0.0f;
+            if (_allLanes == null) return totalWidth;
             foreach (var zoneLaneDesc in _allLanes)
             {
                 totalWidth += zoneLaneDesc._width;

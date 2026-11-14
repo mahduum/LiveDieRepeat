@@ -1,360 +1,188 @@
 using Runtime.CoreSystems;
-using Runtime.ZoneGraphNavigationData;
 using Runtime.ZoneGraphData;
+using Runtime.ZoneGraphNavigationData;
 using Unity.Burst;
 using Unity.Collections;
-using Unity.Collections.LowLevel.Unsafe;
 using Unity.Entities;
+using Unity.Mathematics;
 using Unity.Transforms;
 
 namespace Runtime.ZoneGraphNavigationSystems
 {
-    /* CURRENT STATE: prototype. It does not move anything yet, it signals CurrentLaneChangedSignal for EVERY entity with a
-       ZoneGraphLaneLocationFragment every frame to exercise the signal system. Note SignalSystemBase.SignalEntities also
-       expects an EntitySignalRange buffer on this system entity, which is never added here (GetBuffer will throw).
-
-       This system updates the transform given short path and signals other systems or entities (see what to choose)
-     when the short path is done or lane has changed. These other systems/tasks need to replenish the short path fragment data
-     for the further movement to be possible. */
-
+    /* Signal SENDER (port of UMassZoneGraphPathFollowProcessor): advances every agent along its ZoneGraphShortPath at
+       ZoneGraphAgentSettings.Speed and writes the result to MoveTarget (where steering should go) and
+       ZoneGraphLaneLocationFragment (where the agent is on the graph). It does not move the transform itself, that is
+       ZoneGraphAgentMoveSystem's job. At the end of a path it:
+         - switches to NextLaneHandle when set and raises CurrentLaneChangedSignal,
+         - raises FollowPointPathDoneSignal so ZoneGraphLaneNavigationSystem plans the next path (next frame).
+       Single point (stand) paths are completed without a signal so standing agents do not re-plan every frame. */
     [UpdateBefore(typeof(TransformSystemGroup))]
-    public partial struct ZoneGraphPathFollowSystem : ISystem, ISystemStartStop
+    [BurstCompile]
+    public partial struct ZoneGraphPathFollowSystem : ISystem
     {
+        private ComponentLookup<CurrentLaneChangedSignal> _laneChangedLookup;
+        private ComponentLookup<FollowPointPathDoneSignal> _pathDoneLookup;
+
         [BurstCompile]
         public void OnCreate(ref SystemState state)
         {
-            state.RequireForUpdate<LocalTransform>();
-            state.RequireForUpdate<ZoneGraphShortPath>();
-            state.RequireForUpdate<ZoneGraphLaneLocationFragment>();
-            state.RequireForUpdate<MoveTarget>();
             state.RequireForUpdate<ZoneGraphDataSource>();
-            
-            //todo add buffer
+            state.RequireForUpdate<ZoneGraphShortPath>();
+            _laneChangedLookup = state.GetComponentLookup<CurrentLaneChangedSignal>();
+            _pathDoneLookup = state.GetComponentLookup<FollowPointPathDoneSignal>();
         }
 
         [BurstCompile]
         public void OnUpdate(ref SystemState state)
         {
-            // TODO: first clear processed ranges (here or in base), when clearing buffers, for all unprocessed ranges, must update ranges of what was removed sooner in the list
-            
-            //This will get the individual buffer for this system entity, if we want this system to be able to send signals this way, it must have this buffer on it.
-            var signalEntities = new NativeList<CurrentLaneChangedSignal>(state.WorldUpdateAllocator);
-            
-            //TODO create buffer entity just for this system for each signal type that will have <SignalTypeComponent, AllComponentsFromGivenQuery, UniqueSystemComponent>???
-            
-            foreach (var entity in SystemAPI.Query<RefRO<ZoneGraphLaneLocationFragment>>().WithEntityAccess())
+            var storage = SystemAPI.GetSingleton<ZoneGraphDataSource>().Storage;
+            if (!storage.IsCreated)
             {
-                //entities signaled with given signal are expected to have components adequate to this signal actions, for example lane chaged signal will expect signaled entity to have ZoneLaneLocationFragment etc.
-                //generally if something than signal:
-                signalEntities.Add(
-                    new CurrentLaneChangedSignal() { SignaledEntity = entity.Item2 }
-                );
+                return;
             }
-            //acclaiming first archetype will commit given archetype range, if we use ToArchetypeChunks, then there is no need to keep trace of archetype ranges:
-            SignalSystemBase.SignalEntities(ref state, signalEntities);
-            
-            //todo there may be same signal for another archetype here:
-            //... (can a method detect whether to add another range)?
+
+            _laneChangedLookup.Update(ref state);
+            _pathDoneLookup.Update(ref state);
+
+            state.Dependency = new FollowPathJob
+            {
+                DeltaTime = SystemAPI.Time.DeltaTime,
+                Storage = storage,
+                LaneChangedSignal = _laneChangedLookup,
+                PathDoneSignal = _pathDoneLookup,
+            }.ScheduleParallel(state.Dependency);
         }
 
         [BurstCompile]
-        public void OnDestroy(ref SystemState state)
+        private partial struct FollowPathJob : IJobEntity
         {
-        }
+            public float DeltaTime;
+            public BlobAssetReference<ZoneGraphStorage> Storage;
 
-        public void OnStartRunning(ref SystemState state)
-        {
-            var systemHandle = state.SystemHandle;
-            var systemEntity = UnsafeUtility.As<SystemHandle, Entity>(ref systemHandle);
-            state.EntityManager.AddBuffer<CurrentLaneChangedSignal>(systemEntity);
-        }
+            // Only the enabled bit of the iterated entity is written; enabled bits are updated atomically, so writing them
+            // from a parallel job is safe as long as every entity is written by one thread.
+            [NativeDisableParallelForRestriction] public ComponentLookup<CurrentLaneChangedSignal> LaneChangedSignal;
+            [NativeDisableParallelForRestriction] public ComponentLookup<FollowPointPathDoneSignal> PathDoneSignal;
 
-        public void OnStopRunning(ref SystemState state)
-        {
-            var systemHandle = state.SystemHandle;
-            var systemEntity = UnsafeUtility.As<SystemHandle, Entity>(ref systemHandle);
-            state.EntityManager.RemoveComponent<CurrentLaneChangedSignal>(systemEntity);
-        }
-    }
-
-    /*
-     * TODO add Signal system `MassSignalProcessorBase` for entities with used up short path:
-     * var archetypeQuery = EntityManager.CreateEntityQuery(typeof(SomeComponent));
-    using var chunks = archetypeQuery.CreateArchetypeChunkArray(Allocator.Temp);
-    foreach (var chunk in chunks)
-    {
-    // Iterate through all entities of the same archetype.
-    }
-
-    Unreal solution:
-    - entities are grouped by signals, and by archetypes
-    - SignalEntities ultimate method is virtual, it is overriden by specific specialized system (it is called in Execute, indirection penalty)
-    - OnSignalReceived has default implementation, but also can be derived, it mainly needs to adhere to delegate signal signature
-        principally is should pass on the signal name and add entities (in a buffer) that subscribed to given signal
-        it is flexible because different archetypes may subscribe to same signal and then be sorted.
-        In Unity this buffer must be thread safe, it will be one of the command buffers
-    - Signals are convenient ways to select and act upon selected singular entities in scene
-    - Each signal system can subscribe to unlimited amount of signals, then OnSignalReceived will put signalled entities in a safe command buffer
-    - In Unreal the signal dispatcher has reference to signal subsystem -> in Unity this can be a storage entity; this subsystem is also
-        references by all signal systems (processors), and all of them use it to subscribe to specific signals; when a signal is sent
-        then the signalled entity/entities are added in thread safe way to this system's entity frame buffer (Execute method blocks
-        current frame buffer index in a scope lock `ReceivedSignalLock`, and so does the `OnSignalReceived`). What would be the analogous thread
-        safe way of doing it in Unity - when signal processor system runs in some group it must not block incoming signals from being added
-        to the buffer, and at the same time it needs a buffer of entities ready for processing, it does not as usual perform an entity query,
-        signaled entities should be ready in some way - I don't know what way - for processing. DYNAMIC BUFFER?
-
-    - override function is ok if it is called only once per update, `SignalEntities` would receive the list of entities to signal
-    with specific logic, which is usually choosing the entities that should be signalled, and then calling them from
-    a hash map by delegate or overriden system function (OnSignalReceived), blob asset or dynamic buffer keeps hash map.
-    - hash map: signal name or id mapped to given system entity
-     */
-
-    //Sequence/structure:
-    //sub to signal in on create; when entities are being signalled externally, by means of a subsystem (blob asset or other entity here)
-    //entities are mapped to a particular signal, that signal might be another component data marker, and it can be linked to a given subsystem,
-    //the signaller must get that entity and write to it, the single system's entity may have many different such components
-    //Execute sorts entities by archetype and calls signal entities by archetype set IMPORTANT: it acts on entities collection from delegate OnReceviedSignal which are currently in the buffer!
-    //then overriden SignalEntities is called, examples:
-    /*
-     * CrowdLaneTrackingSignalProcessor:
-     * - Calls OnEntityLaneChanged event on a subsytem with entity index
-     * - Assigns to FMassCrowdLaneTrackingFragment a new handle to lane location.
-     *
-     *  UMassStateTreeProcessor:
-     * - Ticks the tree execution context for given entity with adjusted time and adds entities to be signalled again if needed to postpone then at the end signals them again.
-     */
-
-    /*
-     * Adding component data to a system:
-     * public class CameraFromEntitySync : MonoBehaviour
-    {
-        [SerializeField] private Camera _camera;
-
-        private CameraSystem _cameraSystem;
-        private EntityManager _entityManager;
-
-        private bool _velocityChanged;
-        private bool _rotationChanged;
-
-        private void Awake()
-        {
-            _entityManager = World.DefaultGameObjectInjectionWorld.EntityManager;
-            _cameraSystem = World.DefaultGameObjectInjectionWorld.GetOrCreateSystemManaged<CameraSystem>();
-            _entityManager.AddComponentData(_cameraSystem.SystemHandle, new CameraWrapperComponent()
+            private void Execute(Entity entity, in ZoneGraphAgentSettings settings, ref ZoneGraphShortPath shortPath,
+                ref ZoneGraphLaneLocationFragment laneLocation, ref MoveTarget moveTarget)
             {
-                Camera = _camera,
-            });
-        }
-    }
-
-    and get component data from system:
-
-    protected override void OnUpdate()
-        {
-            var cameraWrapper = EntityManager.GetComponentData<CameraWrapperComponent>(SystemHandle);
-            var camera = cameraWrapper.Camera;
-            var player = SystemAPI.GetSingletonEntity<PlayerComponent>();
-            var playerTransform = SystemAPI.GetComponentRO<LocalTransform>(player);
-
-            var offsetToPlayer = new float3 (0, 0, -30f);
-            camera.transform.position = playerTransform.ValueRO.Position + offsetToPlayer;
-        }
-
-    or:
-
-    [UpdateInGroup(typeof(InitializationSystemGroup))]
-public partial struct SignalSystemInitialization : ISystem
-{
-    public void OnCreate(ref SystemState state)
-    {
-        // Get the entity associated with this system
-        var systemEntity = state.SystemHandle.GetEntity();
-
-        // Check if the entity already has a SignalSubscription
-        if (!state.EntityManager.HasComponent<SignalSubscription>(systemEntity))
-        {
-            // Add the SignalSubscription component
-            state.EntityManager.AddComponentData(systemEntity, new SignalSubscription
-            {
-                SignalName = "ExampleSignal"
-            });
-
-            // Add a DynamicBuffer<SignalBuffer> for processing signals
-            state.EntityManager.AddBuffer<SignalBuffer>(systemEntity);
-        }
-    }
-}
-     */
-
-    /*
-     * Generated example:
-     *
-public struct Signal : IBufferElementData
-{
-    public FixedString64Bytes Name; // Signal name
-}
-
-public struct SignalEntity : IBufferElementData
-{
-    public Entity Entity; // Entity subscribing to the signal
-}
-
-public struct SignalSubscription : IBufferElementData
-{
-    public FixedString64Bytes SignalName; // Name of the signal
-    public Entity SignalBufferEntity;    // Reference to the entity holding the dynamic buffer
-}
-
-public struct SignalManager : IComponentData { }
-
-[UpdateInGroup(typeof(SimulationSystemGroup))]
-public partial struct SignalDispatchSystem : ISystem
-{
-    public void OnUpdate(ref SystemState state)
-    {
-        // Query SignalManager to find active subscriptions
-        Entities.WithAll<SignalManager>().ForEach(
-            (Entity manager, ref DynamicBuffer<SignalSubscription> subscriptions) =>
-            {
-                foreach (var subscription in subscriptions)
+                if (shortPath.IsDone())
                 {
-                    // Example: Dispatch a signal to specific entities
-                    var signalBuffer = state.EntityManager.GetBuffer<SignalEntity>(subscription.SignalBufferEntity);
-                    signalBuffer.Add(new SignalEntity { Entity = /* Example: signaled entity * / });
+                    return;
                 }
-            }).Run();
-    }
-}
 
-[UpdateInGroup(typeof(SimulationSystemGroup))]
-public partial struct SignalProcessorSystem : ISystem
-{
-    public void OnUpdate(ref SystemState state)
-    {
-        // Query SignalManager and process signals
-        Entities.WithAll<SignalManager>().ForEach(
-            (Entity manager, ref DynamicBuffer<SignalSubscription> subscriptions) =>
-            {
-                foreach (var subscription in subscriptions)
+                moveTarget.PreviousAction = moveTarget.CurrentAction;
+
+                if (shortPath.NumPoints == 1)
                 {
-                    var signalBuffer = state.EntityManager.GetBuffer<SignalEntity>(subscription.SignalBufferEntity);
-
-                    // Process each entity in the signal's buffer
-                    foreach (var signalEntity in signalBuffer)
-                    {
-                        var entity = signalEntity.Entity;
-                        // Execute custom processing logic for the signaled entity
-                    }
-
-                    // Clear the buffer after processing
-                    signalBuffer.Clear();
+                    // stand path
+                    var standPoint = shortPath.Points[0];
+                    moveTarget.Center = standPoint.Position;
+                    moveTarget.Forward = math.normalizesafe(standPoint.Tangent.ToXZ(), moveTarget.Forward);
+                    moveTarget.DistanceToGoal = 0.0f;
+                    moveTarget.DesiredSpeed = 0.0f;
+                    moveTarget.CurrentAction = MovementAction.Stand;
+                    moveTarget.IntentAtGoal = MovementAction.Stand;
+                    shortPath.bDone = 1;
+                    return;
                 }
-            }).Run();
-    }
-}
 
-public partial struct SignalRegistrationSystem : ISystem
-{
-    public void OnUpdate(ref SystemState state)
-    {
-        var ecb = new EntityCommandBuffer(Allocator.Temp);
+                var lastPoint = shortPath.Points[shortPath.NumPoints - 1];
+                float pathLength = lastPoint.Distance.Get();
+                shortPath.ProgressDistance = math.min(shortPath.ProgressDistance + settings.Speed * DeltaTime, pathLength);
 
-        Entities.WithAll<SignalManager>().ForEach(
-            (Entity manager, ref DynamicBuffer<SignalSubscription> subscriptions) =>
-            {
-                // Example: Register a signal
-                var signalBufferEntity = ecb.CreateEntity();
-                ecb.AddBuffer<SignalEntity>(signalBufferEntity);
-
-                subscriptions.Add(new SignalSubscription
+                // segment containing the current progress
+                int segment = 0;
+                while (segment < shortPath.NumPoints - 2 && shortPath.ProgressDistance >= shortPath.Points[segment + 1].Distance.Get())
                 {
-                    SignalName = "ExampleSignal",
-                    SignalBufferEntity = signalBufferEntity
-                });
-            }).Run();
+                    segment++;
+                }
 
-        ecb.Playback(state.EntityManager);
-        ecb.Dispose();
-    }
-}
+                var from = shortPath.Points[segment];
+                var to = shortPath.Points[segment + 1];
+                float segmentLength = to.Distance.Get() - from.Distance.Get();
+                float t = segmentLength > 1e-4f
+                    ? math.saturate((shortPath.ProgressDistance - from.Distance.Get()) / segmentLength)
+                    : 1.0f;
 
-public class DynamicBufferExample : MonoBehaviour
-{
-    // Reference to the EntityManager (usually done via World.DefaultGameObjectInjectionWorld)
-    private EntityManager entityManager;
+                moveTarget.Center = math.lerp(from.Position, to.Position, t);
+                moveTarget.Forward = math.normalizesafe(math.lerp(from.Tangent.ToXZ(), to.Tangent.ToXZ(), t), moveTarget.Forward);
+                moveTarget.DistanceToGoal = pathLength - shortPath.ProgressDistance;
+                moveTarget.DesiredSpeed = settings.Speed;
+                moveTarget.CurrentAction = MovementAction.Move;
+                moveTarget.IntentAtGoal = shortPath.EndOfPathIntent;
 
-    // Entity you want to modify
-    private Entity myEntity;
+                laneLocation.DistanceAlongLane = math.lerp(from.DistanceAlongLane.Get(), to.DistanceAlongLane.Get(), t);
 
-    // Buffer element data you want to add
-    private int newElementData = 42;
+                if (shortPath.ProgressDistance < pathLength)
+                {
+                    return;
+                }
 
-    private void Start()
-    {
-        // Initialize EntityManager
-        entityManager = World.DefaultGameObjectInjectionWorld.EntityManager;
+                // End of path reached.
+                shortPath.bDone = 1;
+                // exact (unquantized) end distance, the per point distances are stored with 10 cm precision
+                laneLocation.DistanceAlongLane = shortPath.TargetDistanceAlongLane;
 
-        // Create the entity (or get it from somewhere)
-        myEntity = entityManager.CreateEntity(typeof(DynamicBuffer<int>));
+                if (shortPath.NextLaneHandle.IsValid())
+                {
+                    ref var storage = ref Storage.Value;
+                    ZoneGraphQuery.GetLaneLength(ref storage, (uint)shortPath.NextLaneHandle.Index, out var nextLaneLength);
+                    laneLocation.LaneHandle = shortPath.NextLaneHandle;
+                    // outgoing lanes and opposite adjacent (U-turn) lanes both start next to our end point
+                    laneLocation.DistanceAlongLane = 0.0f;
+                    laneLocation.LaneLength = nextLaneLength;
+                    LaneChangedSignal.SetComponentEnabled(entity, true);
+                }
 
-        // Adding a new element to the DynamicBuffer from MonoBehaviour using ECB
-        AddToDynamicBuffer();
-    }
+                if (shortPath.EndOfPathIntent == MovementAction.Stand)
+                {
+                    moveTarget.CurrentAction = MovementAction.Stand;
+                    moveTarget.DesiredSpeed = 0.0f;
+                }
 
-    private void AddToDynamicBuffer()
-    {
-        // Create an EntityCommandBuffer (ECB) to safely modify entities from MonoBehaviour
-        EntityCommandBuffer ecb = new EntityCommandBuffer(Allocator.Temp);
-
-        // Schedule the operation of adding a new element to the DynamicBuffer
-        ecb.AppendToBuffer(myEntity, newElementData);
-
-        // Playback the ECB to apply the changes
-        ecb.Playback(entityManager);
-        ecb.Dispose();
-    }
-}
-
-Signal system can inherit
-
-
-public class Program
-{
-    public interface IProc
-    {
-        void Do();
-    }
-
-    public class ProcA : IProc
-    {
-        //public ProcA(){}
-
-        public void Do()
-        {
-            Console.WriteLine("Doing is better than not.");
+                PathDoneSignal.SetComponentEnabled(entity, true);
+            }
         }
     }
 
-    public class System<T> where T : IProc, new()
+    /* Minimal "steering": puts the agent exactly on its MoveTarget and faces it along MoveTarget.Forward.
+       Replace with real steering/avoidance later (Mass: UMassSteerToMoveTargetProcessor + movement). */
+    [UpdateAfter(typeof(ZoneGraphPathFollowSystem))]
+    [UpdateBefore(typeof(TransformSystemGroup))]
+    [BurstCompile]
+    public partial struct ZoneGraphAgentMoveSystem : ISystem
     {
-        protected T t = new T();
-        public void DoMyWay()
+        [BurstCompile]
+        public void OnCreate(ref SystemState state)
         {
-            t.Do();
+            state.RequireForUpdate<ZoneGraphAgentSettings>();
+        }
+
+        [BurstCompile]
+        public void OnUpdate(ref SystemState state)
+        {
+            state.Dependency = new MoveJob().ScheduleParallel(state.Dependency);
+        }
+
+        [BurstCompile]
+        [WithAll(typeof(ZoneGraphAgentSettings))]
+        private partial struct MoveJob : IJobEntity
+        {
+            private void Execute(in MoveTarget moveTarget, in ZoneGraphLaneLocationFragment laneLocation, ref LocalTransform transform)
+            {
+                if (!laneLocation.LaneHandle.IsValid())
+                {
+                    return; // not on the graph yet
+                }
+
+                transform.Position = moveTarget.Center;
+                if (math.lengthsq(moveTarget.Forward) > 1e-6f)
+                {
+                    transform.Rotation = quaternion.LookRotationSafe(moveTarget.Forward, math.up());
+                }
+            }
         }
     }
-
-    public class SystemA : System<ProcA>
-    {
-
-    }
-
-
-    public static void Main()
-    {
-        var sysA = new SystemA();
-        sysA.DoMyWay();
-    }
-}
-     */
 }

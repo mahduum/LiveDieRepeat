@@ -7,6 +7,7 @@ using Runtime.ZoneGraphData;
 
 namespace Runtime
 {
+    [ExecuteAlways]
     public class ZonePolygonShape : ZoneShape
     {
         /*
@@ -38,39 +39,62 @@ namespace Runtime
          *  
 
          */
+        /*
+         * CURRENT IMPLEMENTATION (manual connections, steps above are the Unreal procedural version, still todo):
+         * every spline of _splineContainer is one connection path through the polygon (e.g. one turn of an intersection),
+         * drawn by hand from an incoming road end to an outgoing road start. All paths together form ONE zone; each path gets
+         * the lanes of _zoneLaneProfile (usually a single Forward lane). Lanes are linked to the roads and to each other
+         * by ConnectLanes through touching end points (within 0.2 m), so start/end the splines exactly on the road lanes.
+         */
         [SerializeField] private ZoneLaneProfile _zoneLaneProfile;//inject with zenject
         [SerializeField] private SplineContainer _splineContainer;//multiple splines, a spline for each connection, todo make them procedural for example dubin's path
-        
+
         public override ZoneShapeType ShapeType => ZoneShapeType.Polygon;
-        
+
         public override Component GetBakerDependency()
         {
-            throw new System.NotImplementedException();
+            return _splineContainer;
         }
 
         protected override void SubscribeOnShapeChanged()
         {
-            throw new System.NotImplementedException();
+#if UNITY_EDITOR
+            UnityEditor.Splines.EditorSplineUtility.AfterSplineWasModified += OnSplineModified;
+#else
+            Spline.Changed += OnSplineChanged;
+#endif
         }
 
         protected override void UnsubscribeOnShapeChanged()
         {
-            throw new System.NotImplementedException();
+#if UNITY_EDITOR
+            UnityEditor.Splines.EditorSplineUtility.AfterSplineWasModified -= OnSplineModified;
+#else
+            Spline.Changed -= OnSplineChanged;
+#endif
         }
 
+        private void OnSplineModified(Spline spline) => OnShapeChanged();
+        private void OnSplineChanged(Spline spline, int knot, SplineModification modification) => OnShapeChanged();
+
+        /* One point list per connection path. */
         public override List<ZoneShapePoint>[] GetShapesAsPoints()
         {
-            throw new System.NotImplementedException();
+            return _splineContainer != null
+                ? ZoneSplineShape.SampleSplines(_splineContainer, _pointsSpacing)
+                : new List<ZoneShapePoint>[0];
         }
 
         public override List<MinMaxAABB> GetShapesBounds()
         {
-            throw new System.NotImplementedException();
+            return _splineContainer != null
+                ? ZoneSplineShape.GetSplinesWorldBounds(_splineContainer)
+                : new List<MinMaxAABB>();
         }
 
         public override IZoneLaneProfile GetZoneLaneProfile()
         {
-            throw new System.NotImplementedException();
+            return _zoneLaneProfile;
         }
     }
 }

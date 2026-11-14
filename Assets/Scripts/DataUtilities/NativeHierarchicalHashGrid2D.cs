@@ -36,7 +36,8 @@ namespace DataUtilities
         private NativeParallelMultiHashMap<uint, BucketItem> _hashGridCellItems;//change uint for custom key, maybe that key can contain the child count data?
         private NativeParallelHashMap<uint, Cell> _hashGridCells;
 
-        private int _spillListIndex = -1; //linked list of items that didn't fit in any of the levels
+        /* Items too big for the coarsest level (CalculateCellLocation returns Level -1). Always returned by Query. */
+        private NativeList<T> _spillItems;
         public int LevelCount { get; }
         public int LevelRatio { get; } /*values multiplier when going level up*/
 
@@ -47,6 +48,7 @@ namespace DataUtilities
             _itemCountPerLevel.Dispose();
             _hashGridCellItems.Dispose();
             _hashGridCells.Dispose();
+            _spillItems.Dispose();
         }
 
         public NativeHierarchicalHashGrid2D(int levelCount, int levelRatio, float cellSize, int initialAverageBucketCapacity = 1)
@@ -59,6 +61,7 @@ namespace DataUtilities
             var initialCellCount = levelCount * levelRatio * levelRatio;
             _hashGridCellItems = new NativeParallelMultiHashMap<uint, BucketItem>(initialCellCount * initialAverageBucketCapacity, Allocator.Persistent);
             _hashGridCells = new NativeParallelHashMap<uint, Cell>(initialCellCount, Allocator.Persistent);
+            _spillItems = new NativeList<T>(Allocator.Persistent);
             Initialize(cellSize);
         }
 
@@ -89,7 +92,7 @@ namespace DataUtilities
             _hashGridCellItems.Clear();
             // child item counts must be cleared too, otherwise they keep growing on every Reset + re-add cycle
             _hashGridCells.Clear();
-            _spillListIndex = -1;
+            _spillItems.Clear();
 
             for (var index = 0; index < _itemCountPerLevel.Length; index++)
             {
@@ -115,8 +118,7 @@ namespace DataUtilities
 
             if (location.Level == -1)//for objects without bounds separate container
             {
-                bucketItem.Next = _spillListIndex;//we won't be setting this item if the location does not fit any of the grids, instead we redirect to the previous spill list
-                _spillListIndex = _hashGridCellItems.Count();//todo???
+                _spillItems.Add(item);
             }
             else
             {
@@ -287,13 +289,21 @@ namespace DataUtilities
                     }
                 }
                 
+                // Advance this level's iterator BEFORE possibly pushing a finer one. It used to be advanced and stored at
+                // iterators[iteratorLevelIndex - 1] after the push, which then pointed at the new finer slot: the finer
+                // iterator was overwritten by the coarse one and finer levels were never iterated.
+                var currentCellX = levelIteratorState.X;
+                var currentCellY = levelIteratorState.Y;
+                levelIteratorState.X++;
+                iterators[iteratorLevelIndex - 1] = levelIteratorState;
+
                 //check if we have items at finer levels, add iterator for the next loop
                 if (FindCell(cellLocation) is {ChildItemsCount: > 0} && levelIteratorState.Level > 0)
                 {
                     int finerLevel = levelIteratorState.Level - 1;
                     CellRect finerRect = rects[finerLevel];
-                    int xMin = levelIteratorState.X * LevelRatio;
-                    int yMin = levelIteratorState.Y * LevelRatio;
+                    int xMin = currentCellX * LevelRatio;
+                    int yMin = currentCellY * LevelRatio;
                     int step = LevelRatio - 1;
                     CellRect currentRect = new CellRect(xMin, yMin, xMin + step, yMin + step);
                     CellRect intersection = IntersectRect(currentRect, finerRect);
@@ -312,16 +322,10 @@ namespace DataUtilities
                         iteratorLevelIndex++;
                     }
                 }
-
-                //if there weren't any items at finer levels then we simply advance iterator state and stay on the same level
-                //else we raise the coarser iterator state, but we will continue with finer state until there are items
-                levelIteratorState.X++;
-                iterators[iteratorLevelIndex - 1] = levelIteratorState;
             }
             
             //at the end include all stuff from the spill list
-            //todo add to results what spilled. NOTE: spill list is not implemented, items too big for the coarsest level
-            //(CalculateCellLocation returns Level -1) are currently dropped in Add and never returned by Query.
+            results.AddRange(_spillItems.AsArray());
         }
         
         /** Returns intersection of the two cell bounding rectangles.
@@ -375,7 +379,7 @@ namespace DataUtilities
         public struct BucketItem
         {
             public T Item;//in particular case of zone graph shape components this will be a blittable index to array of registered shape components
-            public int Next;//index to the next item in lined list (index to Items sparse list)
+            public int Next;//unused: Unreal's linked list index, the multi hash map bucket replaces it
         }
 
         public struct Cell : IEquatable<Cell>

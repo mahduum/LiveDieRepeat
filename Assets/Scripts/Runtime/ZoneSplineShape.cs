@@ -68,20 +68,28 @@ namespace Runtime
         {
             //get spline lenght, divide by spacing, the number is how many approx divisions we need to have, divide 1 by it
             //for each spline
-            List<ZoneShapePoint>[] curves = new List<ZoneShapePoint>[_splineContainer.Splines.Count];
-            var localToWorld = _splineContainer.transform.localToWorldMatrix;
+            return SampleSplines(_splineContainer, _pointsSpacing);//cache the containers
+        }
 
-            for (var index = 0; index < _splineContainer.Splines.Count; index++)
+        /* Samples every spline of the container into world space points roughly `spacing` meters apart.
+           Uses an integer segment count (t = i / n) instead of accumulating a float t: the accumulated version could miss
+           the last point of open splines (t ending at 0.9999 + increment > 1), leaving lanes short of the spline end. */
+        public static List<ZoneShapePoint>[] SampleSplines(SplineContainer splineContainer, float spacing)
+        {
+            var curves = new List<ZoneShapePoint>[splineContainer.Splines.Count];
+            float4x4 localToWorld = splineContainer.transform.localToWorldMatrix;
+
+            for (var index = 0; index < splineContainer.Splines.Count; index++)
             {
-                var spline = _splineContainer.Splines[index];
+                var spline = splineContainer.Splines[index];
                 var splinePoints = curves[index] = new List<ZoneShapePoint>();
-                var splineLength = spline.GetLength();
-                var distributionFrequency = splineLength / _pointsSpacing;
-                var tIncrement = 1f / distributionFrequency;
-                
-                float t = 0;
-                while (spline.Closed ? t < 1.0f : t <= 1.0f)
+                int segmentCount = math.max(1, (int)math.ceil(spline.GetLength() / math.max(spacing, 1e-3f)));
+                // closed splines: the point at t = 1 equals t = 0, skip it
+                int pointCount = spline.Closed ? segmentCount : segmentCount + 1;
+
+                for (int i = 0; i < pointCount; i++)
                 {
+                    float t = (float)i / segmentCount;
                     if (spline.Evaluate(t, out var position, out var tangent, out var upVector))
                     {
                         splinePoints.Add(new ZoneShapePoint()
@@ -89,28 +97,38 @@ namespace Runtime
                             Position = math.transform(localToWorld, position),
                             Tangent = math.rotate(localToWorld, tangent),
                             Up = math.normalize(math.rotate(localToWorld, upVector)),
-                            Right = math.normalize( math.rotate(localToWorld, math.cross(upVector, tangent)))
+                            Right = math.normalize(math.rotate(localToWorld, math.cross(upVector, tangent)))
                         });
                     }
-
-                    t += tIncrement;
                 }
             }
 
-            return curves;//cache the containers
+            return curves;
         }
 
         public override List<MinMaxAABB> GetShapesBounds()
         {
-            return _splineContainer.Splines.Select(s =>
+            return GetSplinesWorldBounds(_splineContainer);
+        }
+
+        /* World space bounds per spline. Spline.GetBounds() is in the container's local space (it was used directly
+           before), so the 8 corners are transformed and re-encapsulated. */
+        public static List<MinMaxAABB> GetSplinesWorldBounds(SplineContainer splineContainer)
+        {
+            float4x4 localToWorld = splineContainer.transform.localToWorldMatrix;
+            return splineContainer.Splines.Select(s =>
             {
-                var bounds = s.GetBounds();
-                MinMaxAABB mathBounds = new AABB()
+                var localBounds = s.GetBounds();
+                var worldBounds = MinMaxAABB.Empty;
+                for (int corner = 0; corner < 8; corner++)
                 {
-                    Center = bounds.center,
-                    Extents = bounds.extents,
-                };
-                return mathBounds;
+                    var localCorner = new float3(
+                        (corner & 1) == 0 ? localBounds.min.x : localBounds.max.x,
+                        (corner & 2) == 0 ? localBounds.min.y : localBounds.max.y,
+                        (corner & 4) == 0 ? localBounds.min.z : localBounds.max.z);
+                    worldBounds.Encapsulate(math.transform(localToWorld, localCorner));
+                }
+                return worldBounds;
             }).ToList();
         }
 

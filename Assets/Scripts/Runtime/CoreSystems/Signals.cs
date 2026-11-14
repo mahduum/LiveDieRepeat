@@ -1,0 +1,71 @@
+using Unity.Burst;
+using Unity.Entities;
+
+namespace Runtime.CoreSystems
+{
+    /*
+     * SIGNALS (idiomatic ECS version of Unreal Mass signals)
+     * ------------------------------------------------------
+     * A signal is an enableable tag component that is baked onto every entity that can receive it, DISABLED by default.
+     *
+     *   Raise   : any sender (main thread or Burst job) enables it on the target entity:
+     *               signalLookup.SetComponentEnabled(entity, true);
+     *             This is not a structural change and is safe from parallel jobs for different entities
+     *             (use [NativeDisableParallelForRestriction] on the lookup when writing other entities than the iterated one).
+     *   Receive : receiver systems live in SignalReceiverSystemGroup and simply query WithAll<TSignal>() - a query only
+     *             matches entities whose TSignal is ENABLED, already grouped into chunks by archetype
+     *             (what the old EntitySignalRange/archetype sorting re-implemented by hand).
+     *   Clear   : SignalClearSystem disables all signals right after the receiver group.
+     *
+     * Frame timeline (all inside SimulationSystemGroup):
+     *   [SignalReceiverSystemGroup] -> [SignalClearSystem] -> ...senders (e.g. ZoneGraphPathFollowSystem)...
+     * A signal raised by a sender in frame N is therefore processed by every receiver exactly once, at the start of
+     * frame N + 1. Several raises of the same signal on one entity within a frame coalesce into one (Mass behaves the same).
+     * Receivers must not raise signals themselves (they would be cleared before anyone reads them); a receiver that needs
+     * to notify others can raise in a system placed after SignalClearSystem.
+     *
+     * Adding a new signal: declare `struct MySignal : IComponentData, IEnableableComponent {}`, bake it disabled on the
+     * receiving entities (see ZoneGraphAgentAuthoring) and add one SetComponentEnabled line to SignalClearSystem.
+     */
+
+    /* Raised by ZoneGraphPathFollowSystem when an agent moved onto another lane (Mass: CurrentLaneChanged). */
+    public struct CurrentLaneChangedSignal : IComponentData, IEnableableComponent
+    {
+    }
+
+    /* Raised by ZoneGraphPathFollowSystem when an agent reached the end of its short path (Mass: FollowPointPathDone). */
+    public struct FollowPointPathDoneSignal : IComponentData, IEnableableComponent
+    {
+    }
+
+    /* All signal receivers update here, at the very beginning of the simulation. */
+    [UpdateInGroup(typeof(SimulationSystemGroup), OrderFirst = true)]
+    public partial class SignalReceiverSystemGroup : ComponentSystemGroup
+    {
+    }
+
+    /* Disables every signal after all receivers had a chance to process it. */
+    [UpdateInGroup(typeof(SimulationSystemGroup), OrderFirst = true)]
+    [UpdateAfter(typeof(SignalReceiverSystemGroup))]
+    [BurstCompile]
+    public partial struct SignalClearSystem : ISystem
+    {
+        private EntityQuery _laneChangedQuery;
+        private EntityQuery _pathDoneQuery;
+
+        [BurstCompile]
+        public void OnCreate(ref SystemState state)
+        {
+            // WithAll matches only entities where the signal is enabled, so only raised signals are touched.
+            _laneChangedQuery = SystemAPI.QueryBuilder().WithAll<CurrentLaneChangedSignal>().Build();
+            _pathDoneQuery = SystemAPI.QueryBuilder().WithAll<FollowPointPathDoneSignal>().Build();
+        }
+
+        [BurstCompile]
+        public void OnUpdate(ref SystemState state)
+        {
+            state.EntityManager.SetComponentEnabled<CurrentLaneChangedSignal>(_laneChangedQuery, false);
+            state.EntityManager.SetComponentEnabled<FollowPointPathDoneSignal>(_pathDoneQuery, false);
+        }
+    }
+}
