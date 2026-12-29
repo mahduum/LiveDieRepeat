@@ -95,15 +95,15 @@ namespace Runtime.ZoneGraphData
                         storage.LanePointProgressions[nearestLaneSegment + 1],
                         nearestLaneSegmentT),
                     Position = nearestLanePosition,
-                    Direction = math.normalize(
+                    Direction = math.normalizesafe(
                         storage.LanePoints[nearestLaneSegment + 1] - 
                         storage.LanePoints[nearestLaneSegment]),
-                    Tangent = math.normalize(
+                    Tangent = math.normalizesafe(
                         math.lerp(
                             storage.LaneTangentVectors[nearestLaneSegment],
                             storage.LaneTangentVectors[nearestLaneSegment + 1],
                             nearestLaneSegmentT)),
-                    Up = math.normalize(
+                    Up = math.normalizesafe(
                         math.lerp(
                             storage.LaneUpVectors[nearestLaneSegment],
                             storage.LaneUpVectors[nearestLaneSegment + 1],
@@ -301,11 +301,11 @@ namespace Runtime.ZoneGraphData
                                                                storage.LanePointProgressions[result.NearestLaneSegment + 1],
                                                                result.NearestLaneSegmentT);
                 outLaneLocation.Position = result.NearestLanePosition;
-                outLaneLocation.Direction = math.normalize(storage.LanePoints[result.NearestLaneSegment + 1] - storage.LanePoints[result.NearestLaneSegment]);
-                outLaneLocation.Tangent = math.normalize(math.lerp(storage.LaneTangentVectors[result.NearestLaneSegment],
+                outLaneLocation.Direction = math.normalizesafe(storage.LanePoints[result.NearestLaneSegment + 1] - storage.LanePoints[result.NearestLaneSegment]);
+                outLaneLocation.Tangent = math.normalizesafe(math.lerp(storage.LaneTangentVectors[result.NearestLaneSegment],
                                                                     storage.LaneTangentVectors[result.NearestLaneSegment + 1],
                                                                     result.NearestLaneSegmentT));
-                outLaneLocation.Up = math.normalize(math.lerp(storage.LaneUpVectors[result.NearestLaneSegment],
+                outLaneLocation.Up = math.normalizesafe(math.lerp(storage.LaneUpVectors[result.NearestLaneSegment],
                                                                storage.LaneUpVectors[result.NearestLaneSegment + 1],
                                                                result.NearestLaneSegmentT));
                 outDistanceSqr = result.NearestDistanceSqr;

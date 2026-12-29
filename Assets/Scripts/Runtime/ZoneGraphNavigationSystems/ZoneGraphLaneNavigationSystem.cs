@@ -14,6 +14,7 @@ namespace Runtime.ZoneGraphNavigationSystems
          2. CurrentLaneChangedSignal  -> re-cache the new lane,
          3. FollowPointPathDoneSignal -> plan the next short path: to the end of the current lane, continuing onto a random
             outgoing lane, or U-turning onto an adjacent opposite lane at dead ends; stand when there is nowhere to go.
+            Only lanes that pass the agent's LaneFilter are considered.
        Runs in SignalReceiverSystemGroup, so it sees the signals raised by ZoneGraphPathFollowSystem in the previous frame. */
     [UpdateInGroup(typeof(SignalReceiverSystemGroup))]
     [BurstCompile]
@@ -133,11 +134,13 @@ namespace Runtime.ZoneGraphNavigationSystems
             // Continue onto a random outgoing lane...
             ZoneGraphQuery.GetLinkedLanes(ref storage, laneLocation.LaneHandle.Index, ZoneLaneLinkType.Outgoing,
                 ZoneLaneLinkFlags.None, ZoneLaneLinkFlags.None, linkedLanes);
+            RemoveForbiddenLanes(ref storage, settings.LaneFilter, linkedLanes);
             if (linkedLanes.Length == 0)
             {
                 // ...or U-turn onto an adjacent lane running in the opposite direction (its start is next to our end).
                 ZoneGraphQuery.GetLinkedLanes(ref storage, laneLocation.LaneHandle.Index, ZoneLaneLinkType.Adjacent,
                     ZoneLaneLinkFlags.OppositeDirection, ZoneLaneLinkFlags.None, linkedLanes);
+                RemoveForbiddenLanes(ref storage, settings.LaneFilter, linkedLanes);
             }
 
             if (linkedLanes.Length > 0)
@@ -162,7 +165,21 @@ namespace Runtime.ZoneGraphNavigationSystems
                 NextExitLinkType = nextLinkType,
                 EndOfPathIntent = nextLane.IsValid() ? MovementAction.Move : MovementAction.Stand,
             };
+            float leftoverDistance = shortPath.LeftoverDistance;
             shortPath.RequestPath(cachedLane, pathRequest.PathRequest, laneLocation.DistanceAlongLane, settings.AgentRadius);
+            shortPath.ProgressDistance = leftoverDistance;
+        }
+
+        private static void RemoveForbiddenLanes(ref ZoneGraphStorage storage, in ZoneGraphTagFilter filter,
+            NativeList<ZoneGraphLinkedLane> linkedLanes)
+        {
+            for (int i = linkedLanes.Length - 1; i >= 0; i--)
+            {
+                if (!filter.Pass(storage.Lanes[linkedLanes[i].DestinationLaneHandle.Index].Tags))
+                {
+                    linkedLanes.RemoveAt(i);
+                }
+            }
         }
     }
 }

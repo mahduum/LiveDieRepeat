@@ -21,6 +21,7 @@ namespace Runtime.ZoneGraphNavigationData
             return $"{(ShouldMoveReverse == 0 ? "forward" : "reverse")} to distance {TargetDistance:F1} Next lane: {(NextLaneHandle.IsValid() ? NextLaneHandle.ToString() : "unset")} of type {(NextLaneHandle.IsValid() ? NextExitLinkType.ToString() : "Unset")} End of path intent: {EndOfPathIntent}";
         }
 
+        /* Where the agent is now, on or beside the lane. The path starts here. */
         public float3 StartPosition; // FVector is typically represented as a 3D float vector (float3)
         public float3 EndOfPathPosition;
         public ZoneGraphLaneHandle NextLaneHandle;

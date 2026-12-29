@@ -4,8 +4,6 @@ using System.Collections.Generic;
 using System.Linq;
 using Runtime;
 using Unity.Mathematics;
-using UnityEditor;
-using UnityEditor.Rendering;
 using UnityEngine;
 using UnityEngine.Splines;
 using UnityEngine.UIElements;

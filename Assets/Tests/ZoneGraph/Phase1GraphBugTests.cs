@@ -13,8 +13,7 @@ using ZoneGraphTestSupport;
 
 namespace ZoneGraphTests
 {
-    /* One failing test per bug that phase 1 of the plan fixes. Remove the category from a test once it passes. */
-    [Category("Phase1Bug")]
+    /* One test per graph bug that phase 1 fixed. */
     public class Phase1GraphBugTests
     {
         private static ZoneLaneProfile Profile(params ZoneLaneDesc[] lanes)
@@ -49,7 +48,7 @@ namespace ZoneGraphTests
             {
                 var saved = AssetDatabase.LoadAssetAtPath<ZoneLaneProfile>($"{ZoneGraphTestSceneBuilder.Folder}/{expected.name}.asset");
                 CollectionAssert.AreEqual(expected.lanes.Select(lane => lane.tags).ToArray(), saved._lanes.Select(lane => lane._tags.Mask).ToArray(),
-                    $"{expected.name}: run Tools > ZoneGraph > Rebuild Test Scene once tags can be saved");
+                    $"{expected.name}: run Tools > ZoneGraph > Rebuild Test Scene");
             }
         }
 
@@ -71,14 +70,17 @@ namespace ZoneGraphTests
         }
 
         [Test]
-        public void MovedRoad_IsBakedAgain()
+        public void MovedRoad_IsBakedAgain([Values] bool moveParent)
         {
             var road = CreateStraightRoad(TangentMode.Broken, 10f, Forward(3f));
-            using var bake = new BakeHarness(new[] { new GameObject("data", typeof(ZoneGraphDataAuthoring)), road });
+            var parent = new GameObject("parent");
+            road.transform.SetParent(parent.transform);
+            using var bake = new BakeHarness(new[] { new GameObject("data", typeof(ZoneGraphDataAuthoring)), parent });
             GraphBaselineTests.AssertPoint(new float3(0, 0, 0), bake.Graph.Value.LanePoints[0], message: "before the move");
 
-            road.transform.position = new Vector3(25, 0, 0);
-            bake.BakeAfterComponentChange(road.transform);
+            var moved = moveParent ? parent.transform : road.transform;
+            moved.position = new Vector3(25, 0, 0);
+            bake.BakeAfterComponentChange(moved);
             GraphBaselineTests.AssertPoint(new float3(25, 0, 0), bake.Graph.Value.LanePoints[0], message: "after the move");
         }
 
@@ -99,6 +101,64 @@ namespace ZoneGraphTests
             Assert.AreEqual(isFirst ? 1 : 2, graph.Lanes.Length, "lanes");
             Assert.AreEqual(graph.LanePoints.Length, graph.LanePointProgressions.Length);
             Assert.AreEqual(30f, graph.LanePointProgressions[graph.Lanes[graph.Lanes.Length - 1].PointsEnd - 1], 0.01f);
+        }
+
+        [Test]
+        public void JunctionPathWithoutLength_IsSkipped([Values] bool hasUsablePath)
+        {
+            using var builder = new ZoneGraphTestBuilder();
+            var lane = new[] { Forward(3f) };
+            var good = ZoneGraphTestBuilder.Polyline(0f, new float3(0, 0, 0), new float3(0, 0, 10));
+            var paths = new System.Collections.Generic.List<ZoneShapePoint[]> { new ZoneShapePoint[0], new[] { good[0] }, new[] { good[0], good[0] } };
+            if (hasUsablePath) paths.Insert(1, good);
+            builder.AddJunction(lane, paths);
+            builder.AddRoad(lane, new float3(0, 0, 10), new float3(0, 0, 40));
+            using var blob = builder.Build();
+            ref var graph = ref blob.Value;
+            int expected = hasUsablePath ? 2 : 1;
+            Assert.AreEqual(expected, graph.Zones.Length);
+            Assert.AreEqual(expected, graph.Lanes.Length);
+            Assert.AreEqual(30f, graph.LanePointProgressions[graph.Lanes[expected - 1].PointsEnd - 1], 0.01f);
+        }
+
+        /* Several knots in one place, an easy mistake while drawing: the lane must start and end where it would without them. */
+        [Test]
+        public void RepeatedKnots_DoNotMoveLaneEnds([Values] bool closed)
+        {
+            var corners = closed
+                ? new[] { new float3(0, 0, 0), new float3(0, 0, 20), new float3(20, 0, 20), new float3(20, 0, 0), new float3(0, 0, 0) }
+                : new[] { new float3(0, 0, 0), new float3(0, 0, 0), new float3(20, 0, 0), new float3(20, 0, 0) };
+            var spline = new Spline { Closed = closed };
+            foreach (var corner in corners) spline.Add(new BezierKnot(corner), TangentMode.Linear);
+            var road = ZoneGraphRoadSet.CreateRoad("road", Profile(Forward(3f), Backward(3f)), false, 0.1f, spline);
+            using var bake = new BakeHarness(new[] { new GameObject("data", typeof(ZoneGraphDataAuthoring)), road });
+            ref var graph = ref bake.Graph.Value;
+            GraphBaselineTests.AssertPoint(closed ? new float3(1.5f, 0, 1.5f) : new float3(0, 0, -1.5f), graph.LanePoints[graph.Lanes[0].PointsBegin]);
+            GraphBaselineTests.AssertPoint(closed ? new float3(1.5f, 0, 1.5f) : new float3(20, 0, -1.5f), graph.LanePoints[graph.Lanes[0].PointsEnd - 1]);
+        }
+
+        /* The first knot has no handle, the curve still starts exactly along +Z. */
+        [Test]
+        public void CurveFromKnotWithoutHandle_StartsInItsOwnDirection()
+        {
+            var spline = new Spline();
+            spline.Add(new BezierKnot(new float3(0, 0, 0)), TangentMode.Broken);
+            spline.Add(new BezierKnot(new float3(10, 0, 20), new float3(-10, 0, -10), new float3(10, 0, 10), quaternion.identity), TangentMode.Broken);
+            var road = ZoneGraphRoadSet.CreateRoad("road", Profile(Forward(3f), new ZoneLaneDesc { _width = 15f, _direction = ZoneLaneDirection.None }), false, 0.01f, spline);
+            using var bake = new BakeHarness(new[] { new GameObject("data", typeof(ZoneGraphDataAuthoring)), road });
+            GraphBaselineTests.AssertPoint(new float3(7.5f, 0, 0), bake.Graph.Value.LanePoints[0], 0.06f);
+        }
+
+        [Test]
+        public void EmptiedRoad_LeavesTheGraph()
+        {
+            var road = CreateStraightRoad(TangentMode.Broken, 10f, Forward(3f));
+            using var bake = new BakeHarness(new[] { new GameObject("data", typeof(ZoneGraphDataAuthoring)), road });
+            Assert.AreEqual(1, bake.Graph.Value.Lanes.Length);
+            var container = road.GetComponent<SplineContainer>();
+            container.Spline.Clear();
+            bake.BakeAfterComponentChange(container);
+            Assert.AreEqual(0, bake.Graph.Value.Lanes.Length);
         }
 
         [Test]

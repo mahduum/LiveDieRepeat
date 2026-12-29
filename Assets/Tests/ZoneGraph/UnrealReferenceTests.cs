@@ -70,16 +70,15 @@ namespace ZoneGraphTests
         [Test]
         public void OpenRoads_GeometryMatchesUnreal() => CompareGeometry(lane => !lane.zone.StartsWith(Ring));
 
-        /* Closed roads end one sample short of their start: known bug, see the plan. */
-        [Test, Category("Phase1Bug")]
+        [Test]
         public void ClosedRoad_GeometryMatchesUnreal() => CompareGeometry(lane => lane.zone.StartsWith(Ring));
 
         [Test]
         public void Links_MatchUnreal()
         {
             ref var graph = ref _bake.Graph.Value;
-            var expected = new SortedSet<string>();
-            var actual = new SortedSet<string>();
+            var expected = new List<string>(); // lists, so that a link made twice is noticed
+            var actual = new List<string>();
             for (int e = 0; e < _expected.Length; e++)
             {
                 foreach (var link in _expected[e].links)
@@ -95,13 +94,15 @@ namespace ZoneGraphTests
                     if (IsComparable(e, destination)) actual.Add(Name(e, destination, (uint)link.Type, (uint)link.Flags));
                 }
             }
+            expected.Sort();
+            actual.Sort();
             CollectionAssert.IsNotEmpty(expected);
             CollectionAssert.AreEqual(expected, actual,
                 $"only Unreal: {string.Join("; ", expected.Except(actual))}\nonly Unity: {string.Join("; ", actual.Except(expected))}");
         }
 
         /* Not compared: links between junction paths (one zone in Unity, separate zones in the Unreal file), and a ring lane
-           linked to itself (never in Unreal; whether Unity should do it is an open decision in the plan). */
+           linked to itself (never in Unreal, decided for this project; see GraphBaselineTests). */
         private bool IsComparable(int a, int b) => a != b && !(_expected[a].zone.StartsWith("Junction") && _expected[b].zone.StartsWith("Junction"));
 
         private string Name(int from, int to, uint type, uint flags) =>

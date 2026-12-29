@@ -17,7 +17,7 @@ using ZoneGraphTestSupport;
 
 namespace ZoneGraphTests
 {
-    /* Failing tests for the agent bugs that phase 1 fixes, and passing ones for how agents move today. */
+    /* How agents follow lanes, with one test for every agent bug that phase 1 fixed. */
     public class Phase1AgentBugTests
     {
         private const float DeltaTime = 0.1f, Speed = 7f;
@@ -27,12 +27,14 @@ namespace ZoneGraphTests
         private Entity _graph, _agent;
         private BlobAssetReference<ZoneGraphStorage> _blob;
         private double _time;
+        private bool _roadsAreClosed;
 
         [SetUp]
         public void SetUp()
         {
             _world = new World("ZoneGraph agent test");
             _time = 0;
+            _roadsAreClosed = false;
         }
 
         [TearDown]
@@ -51,11 +53,13 @@ namespace ZoneGraphTests
             Assert.AreEqual(Speed * DeltaTime * 20, Position().z, 0.1f);
         }
 
-        [Test, Category("Phase1Bug")]
+        [Test]
         public void Agent_StartsItsPathWhereItStands()
         {
             Spawn(new float3(2, 0, 10), new float3(0, 0, 0), new float3(0, 0, 50));
             Run(1);
+            float3 facing = math.forward(_world.EntityManager.GetComponentData<LocalTransform>(_agent).Rotation);
+            Assert.That(math.dot(facing, math.normalize(Position() - new float3(2, 0, 10))), Is.GreaterThan(0.99f), "the agent slides sideways");
             Assert.That(math.distance(Position(), new float3(2, 0, 10)), Is.LessThanOrEqualTo(Speed * DeltaTime * 1.5f),
                 "the agent jumped onto the lane");
 
@@ -69,7 +73,7 @@ namespace ZoneGraphTests
             Assert.That(Position().z, Is.GreaterThan(15f), "the agent does not drive");
         }
 
-        [Test, Category("Phase1Bug")]
+        [Test]
         public void Agent_KeepsSpeedAcrossLanes()
         {
             // 40 lanes of 5 m: a lane end every 7.1 frames
@@ -81,8 +85,41 @@ namespace ZoneGraphTests
             Assert.AreEqual(Speed * DeltaTime * frames, Position().z, 0.5f, "distance driven");
         }
 
+        [Test]
+        public void Agent_DrivesRoundARingWithoutStopping()
+        {
+            _roadsAreClosed = true;
+            Spawn(1, default, float3.zero, (OneLane, Road(new float3(0, 0, 0), new float3(0, 0, 20), new float3(20, 0, 20), new float3(20, 0, 0), new float3(0, 0, 0))));
+            float driven = 0f, previous = 0f;
+            for (int i = 0; i < 300; i++) // 210 m, more than two rounds of 80 m
+            {
+                var before = Position();
+                Run(1);
+                Assert.That(math.distance(Position(), before), Is.LessThanOrEqualTo(Speed * DeltaTime * 2.01f), "the agent jumped");
+                float along = _world.EntityManager.GetComponentData<ZoneGraphLaneLocationFragment>(_agent).DistanceAlongLane;
+                driven += along >= previous - 1f ? along - previous : along - previous + 80f;
+                previous = along;
+            }
+            Assert.AreEqual(Speed * DeltaTime * 300, driven, 1f);
+        }
+
+        /* At a dead end the agent turns onto the opposite lane, 3 m beside it. */
+        [Test]
+        public void Agent_TurnsRoundWithoutJumping()
+        {
+            var twoWay = new[] { ZoneGraphTestBuilder.Lane(3f, ZoneLaneDirection.Forward), ZoneGraphTestBuilder.Lane(3f, ZoneLaneDirection.Backward) };
+            Spawn(1, default, new float3(1.5f, 0, 5), (twoWay, Road(new float3(0, 0, 0), new float3(0, 0, 20))));
+            for (int i = 0; i < 40; i++)
+            {
+                var before = Position();
+                Run(1);
+                Assert.That(math.distance(Position(), before), Is.LessThanOrEqualTo(Speed * DeltaTime * 2.01f), "the agent jumped");
+            }
+            Assert.AreEqual(-1.5f, Position().x, 0.1f, "the agent is not on the opposite lane");
+        }
+
         /* One curved lane: its short paths hold three points each, so there are many paths but no lane change. */
-        [Test, Category("Phase1Bug")]
+        [Test]
         public void Agent_KeepsSpeedInCurves()
         {
             var points = new ZoneShapePoint[181];
@@ -108,7 +145,7 @@ namespace ZoneGraphTests
         }
 
         /* A lane for everybody that splits into a car lane and a pedestrian lane. */
-        [Test, Category("Phase1Bug")]
+        [Test]
         public void Agents_ChooseNextLaneByTheirFilter()
         {
             var filter = new ZoneGraphTagFilter { AnyTags = new ZoneGraphTagMask(1u) };
@@ -127,11 +164,23 @@ namespace ZoneGraphTests
             Assert.AreEqual(16, onCarLane);
         }
 
-        [Test, Category("Phase1Bug")]
+        /* The opposite lane of a dead end is closed to this agent. */
+        [Test]
+        public void Agent_DoesNotTurnRoundOntoForbiddenLane()
+        {
+            var filter = new ZoneGraphTagFilter { AnyTags = new ZoneGraphTagMask(1u) };
+            var twoWay = new[] { ZoneGraphTestBuilder.Lane(3f, ZoneLaneDirection.Forward, 1u), ZoneGraphTestBuilder.Lane(3f, ZoneLaneDirection.Backward, 2u) };
+            Spawn(1, filter, new float3(1.5f, 0, 5), (twoWay, Road(new float3(0, 0, 0), new float3(0, 0, 20))));
+            Run(60);
+            Assert.AreEqual(0, _world.EntityManager.GetComponentData<ZoneGraphLaneLocationFragment>(_agent).LaneHandle.Index);
+            GraphBaselineTests.AssertPoint(new float3(1.5f, 0, 20), Position());
+        }
+
+        [Test]
         public void ShortPath_CanBeLongerThan327Metres()
         {
             var path = PathOnLane(500f, out _);
-            Assert.AreEqual(500f, path.Points[path.NumPoints - 1].Distance.Get(), 0.1f);
+            Assert.AreEqual(500f, path.Points[path.NumPoints - 1].Distance, 0.1f);
         }
 
         [Test]
@@ -141,7 +190,7 @@ namespace ZoneGraphTests
             GraphBaselineTests.AssertPoint(new float3(0, 0, distance), cache.GetPointAtDistance(distance), 0.05f);
         }
 
-        [Test, Category("Phase1Bug")]
+        [Test]
         public void CachedLane_KeepsPointPositions()
         {
             // the corner lies at 10.04 m, which 10 cm steps round to 10.0
@@ -152,7 +201,7 @@ namespace ZoneGraphTests
             GraphBaselineTests.AssertPoint(corner, cache.GetPointAtDistance(_blob.Value.LanePointProgressions[1]), 0.005f);
         }
 
-        [Test, Category("Phase1Bug")]
+        [Test]
         public void ClearingSignals_DoesNotWaitForJobs()
         {
             var entity = _world.EntityManager.CreateEntity(typeof(CurrentLaneChangedSignal), typeof(FollowPointPathDoneSignal));
@@ -167,7 +216,7 @@ namespace ZoneGraphTests
             Assert.IsFalse(_world.EntityManager.IsComponentEnabled<FollowPointPathDoneSignal>(entity), "path signal not cleared");
         }
 
-        [Test, Category("Phase1Bug")]
+        [Test]
         public void Agent_DrivesOnAfterGraphWasMissingForOneFrame([Values] bool singletonDisappears)
         {
             Spawn(new float3(0, 0, 0), new float3(0, 0, 0), new float3(0, 0, 5), new float3(0, 0, 50));
@@ -191,7 +240,7 @@ namespace ZoneGraphTests
         private void BuildGraph(params (ZoneLaneDesc[] profile, ZoneShapePoint[] points)[] roads)
         {
             using var builder = new ZoneGraphTestBuilder();
-            foreach (var (profile, points) in roads) builder.AddRoad(profile, points);
+            foreach (var (profile, points) in roads) builder.AddRoad(profile, points, _roadsAreClosed);
             _blob = builder.Build();
         }
 

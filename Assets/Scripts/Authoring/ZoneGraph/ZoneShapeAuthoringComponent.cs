@@ -37,6 +37,7 @@ namespace Authoring
                 if (bakerDependency != null)
                 {
                     DependsOn(bakerDependency);
+                    DependsOn(bakerDependency.transform); // points are in world space; also covers parents
                 }
 
                 authoring._zoneShape.UpdateRelatedData();
@@ -78,6 +79,7 @@ namespace Authoring
                     var polygonBounds = MinMaxAABB.Empty;
                     for (var index = 0; index < shapes.Length; index++)
                     {
+                        if (shapes[index].Count < 2) continue; // empty spline
                         int begin = pointsBuffer.Length;
                         foreach (var point in shapes[index])
                         {
@@ -86,12 +88,13 @@ namespace Authoring
                         pathsBuffer.Add(new ZoneShapePathRange { Begin = begin, End = pointsBuffer.Length });
                         polygonBounds.Encapsulate(shapesBounds[index]);
                     }
-                    AddShapeComponents(polygonEntity, ZoneShapeType.Polygon, polygonBounds, laneProfileBlobAssetRef);
+                    AddShapeComponents(polygonEntity, ZoneShapeType.Polygon, false, polygonBounds, laneProfileBlobAssetRef);
                     return;
                 }
 
                 for (var index = 0; index < shapes.Length; index++)
                 {
+                    if (shapes[index].Count < 2) continue; // empty spline
                     //todo use only when editing is finished and only proceed with the single shape?
                     var additionalEntity = CreateAdditionalEntity(TransformUsageFlags.None);
                     var buffer = AddBuffer<ZoneShapePoint>(additionalEntity);
@@ -100,7 +103,8 @@ namespace Authoring
                         buffer.Add(point);
                     }
                     //these bounds are not including lane profile width, but it is enough for hash grid 2d
-                    AddShapeComponents(additionalEntity, authoring._zoneShape.ShapeType, shapesBounds[index], laneProfileBlobAssetRef);
+                    AddShapeComponents(additionalEntity, authoring._zoneShape.ShapeType, authoring._zoneShape.IsSubShapeClosed(index),
+                        shapesBounds[index], laneProfileBlobAssetRef);
                 }
 
                 //todo how to attach changes to main entity?
@@ -108,10 +112,10 @@ namespace Authoring
                 //reference: void FZoneGraphBuilder::RegisterZoneShapeComponent(UZoneShapeComponent& ShapeComp)
             }
 
-            private void AddShapeComponents(Entity entity, ZoneShapeType shapeType, MinMaxAABB bounds,
+            private void AddShapeComponents(Entity entity, ZoneShapeType shapeType, bool isClosed, MinMaxAABB bounds,
                 BlobAssetReference<LaneProfileBlobAsset> laneProfile)
             {
-                AddComponent(entity, new RegisteredShapeComponent { ShapeType = shapeType });
+                AddComponent(entity, new RegisteredShapeComponent { ShapeType = shapeType, IsClosed = isClosed });
                 SetComponentEnabled<RegisteredShapeComponent>(entity, true);//todo true temp for tests
                 AddComponent(entity, new HashGrid2dBoundsComponent { Bounds = bounds });
                 AddComponent(entity, new CellLocationComponent());

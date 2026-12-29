@@ -53,11 +53,12 @@ namespace ZoneGraphTestSupport
             return points.ToArray();
         }
 
-        public void AddRoad(ZoneLaneDesc[] profile, ZoneShapePoint[] points)
+        /* Points of a closed road must end with a copy of the first one. */
+        public void AddRoad(ZoneLaneDesc[] profile, ZoneShapePoint[] points, bool isClosed = false)
         {
             using var nativePoints = new NativeArray<ZoneShapePoint>(points, Allocator.Temp);
             ZoneShapeUtilities.AddShapeZoneData(ZoneShapeType.Spline, ref GetProfile(profile).Value, nativePoints, _boundaryPoints,
-                _zones, _lanes, _lanePoints, _tangents, _ups, _progressions, ref _bounds, _internalLinks);
+                _zones, _lanes, _lanePoints, _tangents, _ups, _progressions, ref _bounds, _internalLinks, isClosed);
         }
 
         public void AddRoad(ZoneLaneDesc[] profile, params float3[] corners) => AddRoad(profile, Polyline(0f, corners));

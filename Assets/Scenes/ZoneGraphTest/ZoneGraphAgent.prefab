@@ -139,3 +139,10 @@ MonoBehaviour:
   _queryRadius: 5
   _cacheInflateDistance: 2
   _agentRadius: 0.5
+  _laneFilter:
+    AnyTags:
+      Mask: 0
+    AllTags:
+      Mask: 0
+    NotTags:
+      Mask: 0

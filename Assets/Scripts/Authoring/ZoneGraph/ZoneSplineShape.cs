@@ -68,12 +68,16 @@ namespace Runtime
         {
             //get spline lenght, divide by spacing, the number is how many approx divisions we need to have, divide 1 by it
             //for each spline
-            return SampleSplines(_splineContainer, _pointsSpacing);//cache the containers
+            return _splineContainer != null
+                ? SampleSplines(_splineContainer, _pointsSpacing)//cache the containers
+                : new List<ZoneShapePoint>[0];
         }
 
-        /* Samples every spline of the container into world space points roughly `spacing` meters apart.
-           Uses an integer segment count (t = i / n) instead of accumulating a float t: the accumulated version could miss
-           the last point of open splines (t ending at 0.9999 + increment > 1), leaving lanes short of the spline end. */
+        public override bool IsSubShapeClosed(int index) => _splineContainer.Splines[index].Closed;
+
+        /* Samples every spline of the container into world space points at most `spacing` meters apart (container space).
+           Every knot is a sample, otherwise sharp corners would be cut off. Closed splines end with a copy of their first
+           point. Splines without a curve (fewer than two knots) give no points. */
         public static List<ZoneShapePoint>[] SampleSplines(SplineContainer splineContainer, float spacing)
         {
             var curves = new List<ZoneShapePoint>[splineContainer.Splines.Count];
@@ -83,32 +87,55 @@ namespace Runtime
             {
                 var spline = splineContainer.Splines[index];
                 var splinePoints = curves[index] = new List<ZoneShapePoint>();
-                int segmentCount = math.max(1, (int)math.ceil(spline.GetLength() / math.max(spacing, 1e-3f)));
-                // closed splines: the point at t = 1 equals t = 0, skip it
-                int pointCount = spline.Closed ? segmentCount : segmentCount + 1;
+                if (spline.Count < 2) continue;
 
-                for (int i = 0; i < pointCount; i++)
+                int curveCount = spline.GetCurveCount();
+                for (int curveIndex = 0; curveIndex < curveCount; curveIndex++)
                 {
-                    float t = (float)i / segmentCount;
-                    if (spline.Evaluate(t, out var position, out var tangent, out var upVector))
+                    var curve = spline.GetCurve(curveIndex);
+                    float length = spline.GetCurveLength(curveIndex);
+                    int segmentCount = math.max(1, (int)math.ceil(length / math.max(spacing, 1e-3f)));
+                    // the first point of every later curve is the last one of the curve before
+                    for (int i = curveIndex == 0 ? 0 : 1; i <= segmentCount; i++)
                     {
-                        splinePoints.Add(new ZoneShapePoint()
+                        float t = i == 0 ? 0f : i == segmentCount ? 1f : spline.GetCurveInterpolation(curveIndex, length * i / segmentCount);
+                        splinePoints.Add(new ZoneShapePoint
                         {
-                            Position = math.transform(localToWorld, position),
-                            Tangent = math.rotate(localToWorld, tangent),
-                            Up = math.normalize(math.rotate(localToWorld, upVector)),
-                            Right = math.normalize(math.rotate(localToWorld, math.cross(upVector, tangent)))
+                            Position = math.transform(localToWorld, CurveUtility.EvaluatePosition(curve, t)),
+                            Tangent = math.rotate(localToWorld, CurveUtility.EvaluateTangent(curve, t)),
+                            Up = math.rotate(localToWorld, spline.GetCurveUpVector(curveIndex, t)),
                         });
                     }
+                }
+
+                for (int i = 0; i < splinePoints.Count; i++)
+                {
+                    // knots without handles have no tangent: use the direction between the nearest other points
+                    var point = splinePoints[i];
+                    point.Tangent = ZoneShapeUtilities.SafeDirection(point.Tangent, DirectionBetweenNeighbours(splinePoints, i));
+                    point.Up = ZoneShapeUtilities.SafeDirection(point.Up, math.up());
+                    point.Right = ZoneShapeUtilities.SafeDirection(math.cross(point.Up, point.Tangent), float3.zero);
+                    splinePoints[i] = point;
                 }
             }
 
             return curves;
         }
 
+        /* Skips points in the same place (several knots drawn on top of each other). Zero when all points are in one place. */
+        private static float3 DirectionBetweenNeighbours(List<ZoneShapePoint> points, int index)
+        {
+            const float samePlaceSq = 1e-8f;
+            float3 position = points[index].Position;
+            int previous = index, next = index;
+            while (previous > 0 && math.distancesq(points[previous].Position, position) < samePlaceSq) previous--;
+            while (next < points.Count - 1 && math.distancesq(points[next].Position, position) < samePlaceSq) next++;
+            return math.normalizesafe(points[next].Position - points[previous].Position);
+        }
+
         public override List<MinMaxAABB> GetShapesBounds()
         {
-            return GetSplinesWorldBounds(_splineContainer);
+            return _splineContainer != null ? GetSplinesWorldBounds(_splineContainer) : new List<MinMaxAABB>();
         }
 
         /* World space bounds per spline. Spline.GetBounds() is in the container's local space (it was used directly

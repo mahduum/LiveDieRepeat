@@ -54,6 +54,9 @@ namespace Runtime
 
         public bool IsShapeClosed() => ShapeType != ZoneShapeType.Spline;
 
+        /* True when the sub shape is a ring; its points then end with a copy of the first one. */
+        public virtual bool IsSubShapeClosed(int index) => false;
+
         protected abstract void SubscribeOnShapeChanged();
         protected abstract void UnsubscribeOnShapeChanged();
 

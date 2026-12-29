@@ -44,6 +44,8 @@ namespace Runtime
             _splineComputer.onRebuild -= OnShapeChanged;
         }
 
+        public override bool IsSubShapeClosed(int index) => _splineComputer.isClosed;
+
         public override List<ZoneShapePoint>[] GetShapesAsPoints()
         {
             return new List<ZoneShapePoint>[1] { GetShapeAsPoints() };
@@ -58,10 +60,8 @@ namespace Runtime
             var sampleCount = _splineComputer.sampleCount;
             List<ZoneShapePoint> curves = new List<ZoneShapePoint>(sampleCount);
 
-            // closed splines repeat the first sample at the end
-            var lastIndex = _splineComputer.isClosed ? sampleCount - 2 : sampleCount - 1;
-
-            for (var index = 0; index <= lastIndex; index++)
+            // closed splines repeat the first sample at the end, which is what the graph builder expects
+            for (var index = 0; index < sampleCount; index++)
             {
                 SplineSample splineSample = _splineComputer[index];
                 curves.Add(new ZoneShapePoint()
@@ -95,10 +95,12 @@ namespace Runtime
                 return default;
             }
 
+#if UNITY_EDITOR // Dreamteck can bake meshes only in the editor
             if (splineMesh.baked == false)
             {
                 splineMesh.Bake(true, true);
             }
+#endif
 
             var bounds = splineMesh.GetComponent<MeshFilter>().sharedMesh.bounds;
             

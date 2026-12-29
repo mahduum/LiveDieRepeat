@@ -61,6 +61,7 @@ namespace Runtime.ZoneGraphData
     }
     
     /* Set of up to 32 tags stored as bits. */
+    [System.Serializable]
     public struct ZoneGraphTagMask
     {
         public static readonly ZoneGraphTagMask All = new ZoneGraphTagMask { Mask = uint.MaxValue };
@@ -129,6 +130,7 @@ namespace Runtime.ZoneGraphData
     
     /* Lane filter used by queries: passes when the lane has any of AnyTags, all of AllTags and none of NotTags
        (an empty mask disables that part of the test). */
+    [System.Serializable]
     public struct ZoneGraphTagFilter
     {
         public ZoneGraphTagMask AnyTags;

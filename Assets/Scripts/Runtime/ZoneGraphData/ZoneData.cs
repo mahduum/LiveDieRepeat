@@ -130,7 +130,8 @@ namespace Runtime.ZoneGraphData
     }
     
     /*Sampled point of a shape curve (world space). Baked as a dynamic buffer on every shape entity and used as the
-     source for lane points: lane point = Position + normalize(Right) * laneOffset. Tangent is not required to be normalized.
+     source for lane points: lane point = Position + normalize(Right) * laneOffset. Tangent is not required to be normalized;
+     zero Tangent, Up or Right means unknown, the builder derives them.
      Consider using it not only as a baking type*/
     //[BakingType]
     public struct ZoneShapePoint : IBufferElementData

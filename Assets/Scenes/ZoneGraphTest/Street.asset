@@ -16,9 +16,17 @@ MonoBehaviour:
   _lanes:
   - _width: 2
     _direction: 1
+    _tags:
+      Mask: 2
   - _width: 3.5
     _direction: 1
+    _tags:
+      Mask: 1
   - _width: 3.5
     _direction: 2
+    _tags:
+      Mask: 1
   - _width: 2
     _direction: 2
+    _tags:
+      Mask: 2

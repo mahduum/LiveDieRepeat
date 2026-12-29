@@ -94,11 +94,12 @@ namespace Runtime.ZoneGraphNavigationData
         public ZoneGraphLaneHandle LaneHandle;
         // FixedList (inline storage) instead of NativeArray: Unreal uses TStaticArray here. The NativeArray fields were
         // never allocated (every access would throw) and a per-entity NativeArray would need manual allocation/disposal.
-        // FixedList64Bytes<float3> fits exactly MaxPoints (5) points, the 32 byte lists fit 15 two-byte elements.
+        // FixedList64Bytes<float3> fits exactly MaxPoints (5) points, the 32 byte lists fit 15 tangents or 7 distances.
         public FixedList64Bytes<float3> LanePoints; // Equivalent to TStaticArray<FVector, MaxPoints>
         /* Tangents on the ground plane, packed with Snorm8Vector2D.FromXZ (Unity ground plane is XZ, Unreal's is XY). */
         public FixedList32Bytes<Snorm8Vector2D> LaneTangentVectors; // Equivalent to TStaticArray<Snorm8Vector2D, MaxPoints>
-        public FixedList32Bytes<Int16Real10> LanePointProgressions; // Equivalent to TStaticArray<Int16Real10, MaxPoints>
+        // Unreal stores 10 cm steps in 16 bits. That moves the points of short lanes and ends at 3.2 km, hence floats.
+        public FixedList32Bytes<float> LanePointProgressions;
     
         public void Reset()
         {
@@ -115,7 +116,7 @@ namespace Runtime.ZoneGraphNavigationData
         {
             LanePoints.Add(zoneGraphStorage.LanePoints[pointIndex]);
             LaneTangentVectors.Add(Snorm8Vector2D.FromXZ(zoneGraphStorage.LaneTangentVectors[pointIndex]));
-            LanePointProgressions.Add(new Int16Real10(zoneGraphStorage.LanePointProgressions[pointIndex]));
+            LanePointProgressions.Add(zoneGraphStorage.LanePointProgressions[pointIndex]);
         }
 
         /* Copies the lane section [currentDistance, targetDistance] (+ inflateDistance on both sides) into the cache. */
@@ -133,8 +134,8 @@ namespace Runtime.ZoneGraphNavigationData
             float inflatedEndDistance = math.min(endDistance + inflateDistance, currentLaneLength);
             
             if (LaneHandle.Equals(currentLaneHandle) && NumPoints > 0
-                && inflatedStartDistance >= LanePointProgressions[0].Get()
-                && inflatedEndDistance <= LanePointProgressions[NumPoints - 1].Get())
+                && inflatedStartDistance >= LanePointProgressions[0]
+                && inflatedEndDistance <= LanePointProgressions[NumPoints - 1])
             {
                 return;
             }
@@ -215,7 +216,7 @@ namespace Runtime.ZoneGraphNavigationData
             int segmentIndex = 0;
             while (segmentIndex < (NumPoints - 2))
             {
-                if (distanceAlongPath < LanePointProgressions[segmentIndex + 1].Get())
+                if (distanceAlongPath < LanePointProgressions[segmentIndex + 1])
                 {
                     break;
                 }
@@ -228,8 +229,8 @@ namespace Runtime.ZoneGraphNavigationData
         public float GetInterpolationTimeOnSegment(int segmentIndex, float distanceAlongPath)
         {
             // Perform interpolation logic similar to Unreal's GetInterpolationTimeOnSegment
-            float startDistance = LanePointProgressions[segmentIndex].Get();
-            float endDistance = LanePointProgressions[segmentIndex + 1].Get();
+            float startDistance = LanePointProgressions[segmentIndex];
+            float endDistance = LanePointProgressions[segmentIndex + 1];
             float segLength = endDistance - startDistance;
             float invSegLength = (segLength > math.EPSILON) ? 1.0f / segLength : 0.0f;
             return math.clamp((distanceAlongPath - startDistance) * invSegLength, 0.0f, 1.0f);
@@ -296,14 +297,15 @@ namespace Runtime.ZoneGraphNavigationData
         public float3 Position;
         /* Ground plane tangent, use Snorm8Vector2D.FromXZ / ToXZ. */
         public Snorm8Vector2D Tangent;
-        public Int16Real10 DistanceAlongLane;
-        public Int16Real Distance;
+        public float DistanceAlongLane;
+        /* Metres to travel from the start of the path to this point. */
+        public float Distance;
         public byte bOffLane;
         public byte bIsLaneExtrema;
     }
     
     /* Agent component: the few points (max 3) the agent is currently moving through, built from the cached lane by
-       RequestPath / RequestStand (both still stubs). When IsDone() the path must be replenished (see ZoneGraphPathFollowSystem). */
+       RequestPath / RequestStand. When IsDone() the path must be replenished (see ZoneGraphPathFollowSystem). */
     public struct ZoneGraphShortPath : IComponentData
     {
         public const int MaxPoints = 3;
@@ -311,10 +313,12 @@ namespace Runtime.ZoneGraphNavigationData
         public ZoneGraphLaneHandle DebugLaneHandle;
         public ZoneGraphLaneHandle NextLaneHandle;
         public float ProgressDistance;
-        /* Unquantized distance along the lane at the last path point. */
+        /* Distance the agent could not travel in its last frame because this path ended. The next path starts with it. */
+        public float LeftoverDistance;
+        /* Distance along the lane at the last path point. */
         public float TargetDistanceAlongLane;
-        // FixedList instead of a never-allocated NativeArray, 64 bytes hold exactly MaxPoints (3) path points.
-        public FixedList64Bytes<MassZoneGraphPathPoint> Points;
+        // FixedList instead of a never-allocated NativeArray, 64 bytes are too few for MaxPoints (3) path points.
+        public FixedList128Bytes<MassZoneGraphPathPoint> Points;
         public ZoneLaneLinkType NextExitLinkType;
         public byte NumPoints;
         /* What the agent should do when it reaches the end of the path (copied from the request). */
@@ -328,6 +332,7 @@ namespace Runtime.ZoneGraphNavigationData
             DebugLaneHandle.Reset();
             NextLaneHandle.Reset();
             ProgressDistance = 0.0f;
+            LeftoverDistance = 0.0f;
             TargetDistanceAlongLane = 0.0f;
             Points.Clear();
             NextExitLinkType = ZoneLaneLinkType.None;
@@ -338,8 +343,9 @@ namespace Runtime.ZoneGraphNavigationData
         }
 
         /* Builds a path along the cached lane from currentDistanceAlongLane to request.TargetDistance (simplified port of
-           FMassZoneGraphShortPathFragment::RequestPath). Points: current position, the cached lane points strictly between
-           start and target, and the target. When they do not fit into MaxPoints the path is cut at the last point that fits
+           FMassZoneGraphShortPathFragment::RequestPath). Points: request.StartPosition (where the agent really is), the
+           cached lane points strictly between start and target, and the target. An agent beside its lane gets one more point
+           further along, where it joins the lane. When the points do not fit into MaxPoints the path is cut at the last point that fits
            and marked partial: NextLaneHandle is then NOT carried over, so when the agent reaches the end it re-plans on the
            same lane instead of switching lanes.
            Not ported yet: agentRadius based offsets and anticipation/end-of-path offsets. */
@@ -352,31 +358,51 @@ namespace Runtime.ZoneGraphNavigationData
             }
 
             const float pointEpsilon = 0.01f;
+            const float offLaneTolerance = 0.05f;
             bool moveReverse = request.ShouldMoveReverse != 0;
             float startDistance = math.clamp(currentDistanceAlongLane, 0.0f, cachedLane.LaneLength);
             float targetDistance = math.clamp(request.TargetDistance, 0.0f, cachedLane.LaneLength);
             // never move against the requested direction
             targetDistance = moveReverse ? math.min(targetDistance, startDistance) : math.max(targetDistance, startDistance);
 
-            // Collect path distances in travel order. +2 for start and target.
+            // Collect path distances in travel order. +3 for start, joining point and target.
             var distances = new FixedList64Bytes<float>();
             distances.Add(startDistance);
+
+            float deviation = math.distance(request.StartPosition, cachedLane.GetPointAtDistance(startDistance));
+            float joinDistance = startDistance + (moveReverse ? -2.0f : 2.0f) * deviation; // approaches at about 27 degrees
+            bool needsJoinPoint = deviation > offLaneTolerance;
+
             for (int i = 0; i < cachedLane.NumPoints; i++)
             {
                 int index = moveReverse ? cachedLane.NumPoints - 1 - i : i;
-                float pointDistance = cachedLane.LanePointProgressions[index].Get();
+                float pointDistance = cachedLane.LanePointProgressions[index];
                 bool isBetween = moveReverse
                     ? pointDistance < startDistance - pointEpsilon && pointDistance > targetDistance + pointEpsilon
                     : pointDistance > startDistance + pointEpsilon && pointDistance < targetDistance - pointEpsilon;
                 if (isBetween)
                 {
+                    AddJoinPointBefore(pointDistance, ref distances);
                     distances.Add(pointDistance);
                 }
             }
+            AddJoinPointBefore(targetDistance, ref distances);
             distances.Add(targetDistance);
+
+            // At most once, and never past a corner: the agent then joins the lane at that corner instead.
+            void AddJoinPointBefore(float distance, ref FixedList64Bytes<float> list)
+            {
+                if (needsJoinPoint && math.abs(distance - startDistance) > math.abs(joinDistance - startDistance) + pointEpsilon)
+                {
+                    list.Add(joinDistance);
+                }
+                needsJoinPoint = false;
+            }
 
             bool isPartial = distances.Length > MaxPoints;
             int pointCount = math.min(distances.Length, MaxPoints);
+            float travelled = 0.0f;
+            float3 previousPosition = request.StartPosition;
 
             for (int i = 0; i < pointCount; i++)
             {
@@ -387,23 +413,37 @@ namespace Runtime.ZoneGraphNavigationData
                     tangent = -tangent;
                 }
 
+                bool isOffLane = i == 0 && deviation > offLaneTolerance;
+                if (i == 0)
+                {
+                    position = request.StartPosition;
+                }
+                else if (i == pointCount - 1 && !isPartial && request.IsEndOfPathPositionSet != 0)
+                {
+                    position = request.EndOfPathPosition;
+                    isOffLane = true;
+                }
+                travelled += math.distance(previousPosition, position);
+                previousPosition = position;
+
                 Points.Add(new MassZoneGraphPathPoint
                 {
                     Position = position,
                     Tangent = Snorm8Vector2D.FromXZ(math.normalizesafe(tangent)),
-                    DistanceAlongLane = new Int16Real10(distanceAlongLane),
-                    Distance = new Int16Real(math.abs(distanceAlongLane - startDistance)),
-                    bOffLane = 0,
+                    DistanceAlongLane = distanceAlongLane,
+                    Distance = travelled,
+                    bOffLane = (byte)(isOffLane ? 1 : 0),
                     bIsLaneExtrema = (byte)(cachedLane.IsDistanceAtLaneExtrema(distanceAlongLane) ? 1 : 0),
                 });
             }
 
-            if (!isPartial && request.IsEndOfPathPositionSet != 0)
+            if (deviation > ZoneShapeUtilities.ConnectionTolerance)
             {
-                var last = Points[pointCount - 1];
-                last.Position = request.EndOfPathPosition;
-                last.bOffLane = 1;
-                Points[pointCount - 1] = last;
+                // Face the joining point instead of sliding sideways towards the lane. Not for the small gaps that linked
+                // lanes may have: the agent would twitch at every such joint.
+                var first = Points[0];
+                first.Tangent = Snorm8Vector2D.FromXZ(math.normalizesafe(Points[1].Position - first.Position, first.Tangent.ToXZ()));
+                Points[0] = first;
             }
 
             DebugLaneHandle = cachedLane.LaneHandle;
@@ -428,8 +468,7 @@ namespace Runtime.ZoneGraphNavigationData
             {
                 Position = currentPosition,
                 Tangent = Snorm8Vector2D.FromXZ(math.normalizesafe(tangent)),
-                DistanceAlongLane = new Int16Real10(currentDistanceAlongLane),
-                Distance = new Int16Real(0.0f),
+                DistanceAlongLane = currentDistanceAlongLane,
             });
             DebugLaneHandle = cachedLane.LaneHandle;
             TargetDistanceAlongLane = currentDistanceAlongLane;

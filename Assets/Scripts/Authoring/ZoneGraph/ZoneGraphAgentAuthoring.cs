@@ -17,6 +17,8 @@ namespace Runtime.ZoneGraphAgents
         [SerializeField] private float _queryRadius = 5.0f;
         [SerializeField] private float _cacheInflateDistance = 2.0f;
         [SerializeField] private float _agentRadius = 0.5f;
+        [Tooltip("Lanes the agent may use, by lane tag bits. Empty masks allow all lanes.")]
+        [SerializeField] private ZoneGraphTagFilter _laneFilter;
 
         private class ZoneAgentAuthoringBaker : Baker<ZoneGraphAgentAuthoring>
         {
@@ -30,7 +32,7 @@ namespace Runtime.ZoneGraphAgents
                     QueryRadius = authoring._queryRadius,
                     CacheInflateDistance = authoring._cacheInflateDistance,
                     AgentRadius = authoring._agentRadius,
-                    LaneFilter = default, // empty filter = all lanes
+                    LaneFilter = authoring._laneFilter,
                 });
 
                 // Lane handle default (generation 0) is invalid: the navigation system snaps the agent to a lane first.

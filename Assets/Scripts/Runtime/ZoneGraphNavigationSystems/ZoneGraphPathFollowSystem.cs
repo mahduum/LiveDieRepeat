@@ -15,6 +15,8 @@ namespace Runtime.ZoneGraphNavigationSystems
        ZoneGraphAgentMoveSystem's job. At the end of a path it:
          - switches to NextLaneHandle when set and raises CurrentLaneChangedSignal,
          - raises FollowPointPathDoneSignal so ZoneGraphLaneNavigationSystem plans the next path (next frame).
+       The agent stops at the end of its path for the rest of that frame and catches up in the next one, so its average
+       speed is right but these two steps are uneven. Smooth steps would need the next path before this one ends.
        Single point (stand) paths are completed without a signal so standing agents do not re-plan every frame. */
     [UpdateBefore(typeof(TransformSystemGroup))]
     [BurstCompile]
@@ -69,6 +71,12 @@ namespace Runtime.ZoneGraphNavigationSystems
             {
                 if (shortPath.IsDone())
                 {
+                    // A finished path is normally replaced before this job runs again. If not, nobody could plan (the graph
+                    // was missing for a moment) and the signal is already cleared: ask again, or the agent waits forever.
+                    if (shortPath.NumPoints > 1)
+                    {
+                        PathDoneSignal.SetComponentEnabled(entity, true);
+                    }
                     return;
                 }
 
@@ -89,21 +97,23 @@ namespace Runtime.ZoneGraphNavigationSystems
                 }
 
                 var lastPoint = shortPath.Points[shortPath.NumPoints - 1];
-                float pathLength = lastPoint.Distance.Get();
-                shortPath.ProgressDistance = math.min(shortPath.ProgressDistance + settings.Speed * DeltaTime, pathLength);
+                float pathLength = lastPoint.Distance;
+                float step = settings.Speed * DeltaTime;
+                float progress = shortPath.ProgressDistance + step;
+                shortPath.ProgressDistance = math.min(progress, pathLength);
 
                 // segment containing the current progress
                 int segment = 0;
-                while (segment < shortPath.NumPoints - 2 && shortPath.ProgressDistance >= shortPath.Points[segment + 1].Distance.Get())
+                while (segment < shortPath.NumPoints - 2 && shortPath.ProgressDistance >= shortPath.Points[segment + 1].Distance)
                 {
                     segment++;
                 }
 
                 var from = shortPath.Points[segment];
                 var to = shortPath.Points[segment + 1];
-                float segmentLength = to.Distance.Get() - from.Distance.Get();
+                float segmentLength = to.Distance - from.Distance;
                 float t = segmentLength > 1e-4f
-                    ? math.saturate((shortPath.ProgressDistance - from.Distance.Get()) / segmentLength)
+                    ? math.saturate((shortPath.ProgressDistance - from.Distance) / segmentLength)
                     : 1.0f;
 
                 moveTarget.Center = math.lerp(from.Position, to.Position, t);
@@ -113,7 +123,7 @@ namespace Runtime.ZoneGraphNavigationSystems
                 moveTarget.CurrentAction = MovementAction.Move;
                 moveTarget.IntentAtGoal = shortPath.EndOfPathIntent;
 
-                laneLocation.DistanceAlongLane = math.lerp(from.DistanceAlongLane.Get(), to.DistanceAlongLane.Get(), t);
+                laneLocation.DistanceAlongLane = math.lerp(from.DistanceAlongLane, to.DistanceAlongLane, t);
 
                 if (shortPath.ProgressDistance < pathLength)
                 {
@@ -122,7 +132,8 @@ namespace Runtime.ZoneGraphNavigationSystems
 
                 // End of path reached.
                 shortPath.bDone = 1;
-                // exact (unquantized) end distance, the per point distances are stored with 10 cm precision
+                // at most one step, so that many very short paths in a row slow the agent down instead of adding up to a jump
+                shortPath.LeftoverDistance = math.min(progress - pathLength, step);
                 laneLocation.DistanceAlongLane = shortPath.TargetDistanceAlongLane;
 
                 if (shortPath.NextLaneHandle.IsValid())

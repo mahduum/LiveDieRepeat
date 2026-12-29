@@ -25,7 +25,7 @@ namespace Runtime.CoreSystems
      * to notify others can raise in a system placed after SignalClearSystem.
      *
      * Adding a new signal: declare `struct MySignal : IComponentData, IEnableableComponent {}`, bake it disabled on the
-     * receiving entities (see ZoneGraphAgentAuthoring) and add one SetComponentEnabled line to SignalClearSystem.
+     * receiving entities (see ZoneGraphAgentAuthoring) and add one job to SignalClearSystem.
      */
 
     /* Raised by ZoneGraphPathFollowSystem when an agent moved onto another lane (Mass: CurrentLaneChanged). */
@@ -44,28 +44,31 @@ namespace Runtime.CoreSystems
     {
     }
 
-    /* Disables every signal after all receivers had a chance to process it. */
+    /* Disables every signal after all receivers had a chance to process it. Done in jobs: EntityManager.SetComponentEnabled
+       would make the main thread wait for every job that uses the signals. */
     [UpdateInGroup(typeof(SimulationSystemGroup), OrderFirst = true)]
     [UpdateAfter(typeof(SignalReceiverSystemGroup))]
     [BurstCompile]
     public partial struct SignalClearSystem : ISystem
     {
-        private EntityQuery _laneChangedQuery;
-        private EntityQuery _pathDoneQuery;
-
-        [BurstCompile]
-        public void OnCreate(ref SystemState state)
-        {
-            // WithAll matches only entities where the signal is enabled, so only raised signals are touched.
-            _laneChangedQuery = SystemAPI.QueryBuilder().WithAll<CurrentLaneChangedSignal>().Build();
-            _pathDoneQuery = SystemAPI.QueryBuilder().WithAll<FollowPointPathDoneSignal>().Build();
-        }
-
         [BurstCompile]
         public void OnUpdate(ref SystemState state)
         {
-            state.EntityManager.SetComponentEnabled<CurrentLaneChangedSignal>(_laneChangedQuery, false);
-            state.EntityManager.SetComponentEnabled<FollowPointPathDoneSignal>(_pathDoneQuery, false);
+            state.Dependency = new ClearLaneChangedJob().ScheduleParallel(state.Dependency);
+            state.Dependency = new ClearPathDoneJob().ScheduleParallel(state.Dependency);
+        }
+
+        // An EnabledRefRW parameter matches only entities whose signal is enabled, so only raised signals are touched.
+        [BurstCompile]
+        private partial struct ClearLaneChangedJob : IJobEntity
+        {
+            private void Execute(EnabledRefRW<CurrentLaneChangedSignal> signal) => signal.ValueRW = false;
+        }
+
+        [BurstCompile]
+        private partial struct ClearPathDoneJob : IJobEntity
+        {
+            private void Execute(EnabledRefRW<FollowPointPathDoneSignal> signal) => signal.ValueRW = false;
         }
     }
 }

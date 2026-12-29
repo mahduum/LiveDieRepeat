@@ -19,7 +19,7 @@ namespace BakeWorld
     {
         public void OnCreate(ref SystemState state)
         {
-            state.RequireForUpdate<LaneProfileComponent>();
+            // not LaneProfileComponent: when the last road is removed or emptied, the graph must become empty too
             state.RequireForUpdate<ZoneGraphDataSource>();
             //example of changed version:
             //m_ImageGeneratorEntitiesQuery.SetChangedVersionFilter(ComponentType.ReadOnly<ImageGeneratorEntity>());
@@ -60,8 +60,8 @@ namespace BakeWorld
             {
                 ref LaneProfileBlobAsset laneProfile = ref state.EntityManager.GetComponentData<LaneProfileComponent>(entity).LaneProfile.Value;
                 NativeArray<ZoneShapePoint> points = state.EntityManager.GetBuffer<ZoneShapePoint>(entity).ToNativeArray(Allocator.Temp);
-                ZoneShapeType shapeType =
-                    state.EntityManager.GetComponentData<RegisteredShapeComponent>(entity).ShapeType;
+                var shape = state.EntityManager.GetComponentData<RegisteredShapeComponent>(entity);
+                ZoneShapeType shapeType = shape.ShapeType;
 
                 if (shapeType == ZoneShapeType.Polygon && state.EntityManager.HasBuffer<ZoneShapePathRange>(entity))
                 {
@@ -85,7 +85,8 @@ namespace BakeWorld
                     laneUpVectors,
                     lanePointProgressions,
                     ref storageBounds,
-                    internalLinks
+                    internalLinks,
+                    shape.IsClosed
                     );
             }
 

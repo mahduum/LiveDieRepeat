@@ -14,10 +14,25 @@ namespace Runtime.ZoneGraphData
        The live path is: AddShapeZoneData (per shape) -> ConnectLanes (once for all lanes) -> CopyToBlobArray. */
     public static class ZoneShapeUtilities
     {
+        /* Max distance between two lane ends that still connect. */
+        public const float ConnectionTolerance = 0.2f;
+
+        /* Max distance (m) a removed point may lie from the simplified lane. */
+        public const float LaneSimplificationTolerance = 0.05f;
+
+        /* Same for the centre line, before lanes are offset from it. Only removes samples that carry no shape: directions
+           taken from neighbouring samples 1 cm apart would be dominated by float rounding far from the origin. */
+        private const float PathSimplificationTolerance = 0.002f;
+
+        /* Shorter paths have no usable direction and are skipped. */
+        private const float MinPathLength = 0.01f;
+
         /*Appends one spline shape (= one zone) to the flat build lists:
           1. Boundary: left edge forward then right edge backward, so the points form a closed outline.
           2. Lanes (AppendLanes), including internal adjacent links between neighbouring lanes of the spline.
-          3. Progressions (distance along lane per point) and bounds.*/
+          3. Progressions (distance along lane per point) and bounds.
+          A shape without length (no points, or all in one place) is skipped. Closed shapes must repeat their first point at
+          the end; their lanes are linked to themselves (Unreal leaves rings unlinked).*/
         public static void AddShapeZoneData(
             ZoneShapeType shapeType,
             ref LaneProfileBlobAsset laneProfile,
@@ -29,8 +44,16 @@ namespace Runtime.ZoneGraphData
             NativeList<float3> laneTangentVectors,
             NativeList<float3> laneUpVectors,
             NativeList<float> lanePointProgressions,
-            ref MinMaxAABB storageBounds, NativeList<ZoneShapeLaneInternalLink>/*out list*/ internalLinks/*,zone tags*/)
+            ref MinMaxAABB storageBounds, NativeList<ZoneShapeLaneInternalLink>/*out list*/ internalLinks/*,zone tags*/,
+            bool isClosed = false)
         {
+            var path = new NativeList<ZoneShapePoint>(Allocator.Temp);
+            if (!PreparePath(shapePoints, laneProfile.LanesTotalWidth * 0.5f, isClosed, path))
+            {
+                path.Dispose();
+                return;
+            }
+
             //todo somewhere points should be adjusted for snapped connections... here or before
             //since this only appends data, keep the corrections out of it
             //todo reserve snapping logic for later
@@ -40,13 +63,14 @@ namespace Runtime.ZoneGraphData
             //todo set zone tags
 
             zone.BoundaryPointsBegin = boundaryPoints.Length;
-            AppendPathBoundary(shapePoints, laneProfile.LanesTotalWidth * 0.5f, boundaryPoints);
+            AppendPathBoundary(path.AsArray(), laneProfile.LanesTotalWidth * 0.5f, boundaryPoints);
             zone.BoundaryPointsEnd = boundaryPoints.Length;
 
             zone.LanesBegin = lanes.Length;
-            AppendLanes(zoneIndex, shapeType, ref laneProfile, shapePoints, lanes, lanePoints, laneTangentVectors,
-                laneUpVectors, internalLinks);
+            AppendLanes(zoneIndex, shapeType, ref laneProfile, path.AsArray(), isClosed, lanes, lanePoints,
+                laneTangentVectors, laneUpVectors, internalLinks);
             zone.LanesEnd = lanes.Length;
+            path.Dispose();
 
             FinishZone(ref zone, zones, lanes, lanePoints, lanePointProgressions, boundaryPoints, ref storageBounds);
         }
@@ -54,7 +78,8 @@ namespace Runtime.ZoneGraphData
         /*Appends one polygon shape (= ONE zone for all its paths, e.g. an intersection). Every path (a [Begin, End) range of
           shapePoints, typically one spline per connection through the intersection) gets lanes from the profile. Lanes of
           different paths are not linked as adjacent here; ConnectLanes links them by touching start/end points
-          (splitting/merging) and by running side by side. The zone boundary is the XZ convex hull of all path boundaries.*/
+          (splitting/merging) and by running side by side. The zone boundary is the XZ convex hull of all path boundaries. Paths without length
+          are skipped; a polygon without any usable path adds no zone.*/
         public static void AddPolygonZoneData(
             ref LaneProfileBlobAsset laneProfile,
             in NativeArray<ZoneShapePoint> shapePoints,
@@ -71,23 +96,29 @@ namespace Runtime.ZoneGraphData
             int zoneIndex = zones.Length;
             var zone = new ZoneData();
             float halfWidth = laneProfile.LanesTotalWidth * 0.5f;
-            var pathBoundaries = new NativeList<float3>(shapePoints.Length * 2, Allocator.Temp);
+            var pathBoundaries = new NativeList<float3>(Allocator.Temp);
+            var preparedPath = new NativeList<ZoneShapePoint>(Allocator.Temp);
 
             zone.LanesBegin = lanes.Length;
             for (int p = 0; p < paths.Length; p++)
             {
                 var path = paths[p];
-                if (path.End - path.Begin < 2)
+                if (!PreparePath(shapePoints.GetSubArray(path.Begin, path.End - path.Begin), halfWidth, false, preparedPath))
                 {
                     continue;
                 }
 
-                var pathPoints = shapePoints.GetSubArray(path.Begin, path.End - path.Begin);
-                AppendPathBoundary(pathPoints, halfWidth, pathBoundaries);
-                AppendLanes(zoneIndex, ZoneShapeType.Polygon, ref laneProfile, pathPoints, lanes, lanePoints,
+                AppendPathBoundary(preparedPath.AsArray(), halfWidth, pathBoundaries);
+                AppendLanes(zoneIndex, ZoneShapeType.Polygon, ref laneProfile, preparedPath.AsArray(), false, lanes, lanePoints,
                     laneTangentVectors, laneUpVectors, internalLinks);
             }
             zone.LanesEnd = lanes.Length;
+            preparedPath.Dispose();
+            if (pathBoundaries.Length == 0)
+            {
+                pathBoundaries.Dispose();
+                return;
+            }
 
             zone.BoundaryPointsBegin = boundaryPoints.Length;
             AppendConvexHullXZ(pathBoundaries.AsArray(), boundaryPoints);
@@ -97,31 +128,101 @@ namespace Runtime.ZoneGraphData
             FinishZone(ref zone, zones, lanes, lanePoints, lanePointProgressions, boundaryPoints, ref storageBounds);
         }
 
-        /*Left edge forward, then right edge backward: a closed outline around a path of the given half width.*/
-        private static void AppendPathBoundary(in NativeArray<ZoneShapePoint> shapePoints, float halfWidth, NativeList<float3> boundaryPoints)
+        /*Unit vector along v, or the fallback when v has no direction (zero, NaN or infinite).*/
+        public static float3 SafeDirection(float3 v, float3 fallback)
         {
-            for (int i = 0; i < shapePoints.Length; i++)
+            float lengthSq = math.lengthsq(v);
+            return math.isfinite(lengthSq) && lengthSq > 1e-12f ? v / math.sqrt(lengthSq) : fallback;
+        }
+
+        /*Reduces the sampled points to the ones that shape the road and replaces Right by the direction in which lanes are
+          offset: perpendicular to the road at its ends, mitred at the points between, so that lanes keep their distance from
+          the centre line around corners (port of CalculateEdgeNormals and CalculateMiters). Right is therefore longer than 1
+          at a corner. Returns false for a path without length.*/
+        private static bool PreparePath(in NativeArray<ZoneShapePoint> points, float halfWidth, bool isClosed, NativeList<ZoneShapePoint> outPath)
+        {
+            outPath.Clear();
+            var kept = new NativeList<int>(points.Length, Allocator.Temp);
+            SimplifyPath(points, PathSimplificationTolerance, kept, halfWidth);
+            foreach (int index in kept)
             {
-                ZoneShapePoint point = shapePoints[i];
-                boundaryPoints.Add(point.Position - math.normalizesafe(point.Right) * halfWidth);
+                var point = points[index];
+                point.Up = SafeDirection(point.Up, math.up());
+                outPath.Add(point);
+            }
+            kept.Dispose();
+
+            int last = outPath.Length - 1;
+            if (last < 1 || (last == 1 && math.distance(outPath[0].Position, outPath[1].Position) < MinPathLength))
+            {
+                return false;
             }
 
-            for (int i = shapePoints.Length - 1; i >= 0; i--)//adding points in reverse so they follow each other
+            float3 startEdge = outPath[1].Position - outPath[0].Position;
+            float3 endEdge = outPath[last].Position - outPath[last - 1].Position;
+            var start = outPath[0];
+            var end = outPath[last];
+            start.Tangent = SafeDirection(start.Tangent, math.normalizesafe(startEdge, math.forward()));
+            end.Tangent = SafeDirection(end.Tangent, math.normalizesafe(endEdge, math.forward()));
+            float3 edgeNormal = SafeDirection(math.cross(start.Up, startEdge), math.right());
+            start.Right = SafeDirection(start.Right, edgeNormal);
+
+            for (int i = 1; i < last; i++)
             {
-                ZoneShapePoint point = shapePoints[i];
-                boundaryPoints.Add(point.Position + math.normalizesafe(point.Right) * halfWidth);
+                // Both edges with this point's Up. Unreal takes each edge's Up from its first point, which makes lanes lag
+                // behind a road that tilts.
+                var point = outPath[i];
+                float3 previousNormal = SafeDirection(math.cross(point.Up, point.Position - outPath[i - 1].Position), edgeNormal);
+                edgeNormal = SafeDirection(math.cross(point.Up, outPath[i + 1].Position - point.Position), previousNormal);
+                point.Right = Miter(previousNormal, edgeNormal);
+                outPath[i] = point;
+            }
+
+            edgeNormal = SafeDirection(math.cross(end.Up, endEdge), edgeNormal);
+            end.Right = SafeDirection(end.Right, edgeNormal);
+            if (isClosed)
+            {
+                // the seam is a corner like any other
+                start.Right = end.Right = Miter(end.Right, start.Right);
+            }
+            outPath[0] = start;
+            outPath[last] = end;
+            return true;
+        }
+
+        /*Offset direction at a corner between two edges with the given unit normals.*/
+        private static float3 Miter(float3 previousNormal, float3 nextNormal)
+        {
+            const float maxMiter = 20.0f; // avoids overshoot on very sharp corners
+            float3 average = (previousNormal + nextNormal) * 0.5f;
+            float lengthSq = math.lengthsq(average);
+            return lengthSq > 1e-4f ? average * math.min(1.0f / lengthSq, maxMiter) : nextNormal; // else: the road turns back
+        }
+
+        /*Left edge forward, then right edge backward: a closed outline around a path of the given half width.*/
+        private static void AppendPathBoundary(in NativeArray<ZoneShapePoint> path, float halfWidth, NativeList<float3> boundaryPoints)
+        {
+            for (int i = 0; i < path.Length; i++)
+            {
+                boundaryPoints.Add(path[i].Position - path[i].Right * halfWidth);
+            }
+
+            for (int i = path.Length - 1; i >= 0; i--)//adding points in reverse so they follow each other
+            {
+                boundaryPoints.Add(path[i].Position + path[i].Right * halfWidth);
             }
         }
 
         /*One lane per non-None ZoneLaneDesc of the profile. Lane descs are laid out from the path's right edge
-          (+Right * halfWidth) towards the left edge, offset = halfWidth - (accumulated width + laneWidth/2). Backward lanes get
-          their points reversed and tangents negated so every lane is stored in its own travel direction. Lane tags come from
-          the lane desc.*/
+          (+Right * halfWidth) towards the left edge, offset = halfWidth - (accumulated width + laneWidth/2). Every lane is
+          offset from the prepared path first and then simplified on its own, as in Unreal. Backward lanes get their points
+          reversed so every lane is stored in its own travel direction. Lane tags come from the lane desc.*/
         private static void AppendLanes(
             int zoneIndex,
             ZoneShapeType shapeType,
             ref LaneProfileBlobAsset laneProfile,
-            in NativeArray<ZoneShapePoint> shapePoints,
+            in NativeArray<ZoneShapePoint> path,
+            bool isClosed,
             NativeList<ZoneLaneData> lanes,
             NativeList<float3> lanePoints,
             NativeList<float3> laneTangentVectors,
@@ -130,10 +231,8 @@ namespace Runtime.ZoneGraphData
         {
             float halfWidth = laneProfile.LanesTotalWidth * 0.5f;
             float currentWidth = 0.0f;
-
-            // Lanes of one path are parallel, so the simplification is computed once on the path and shared by all lanes.
-            var keptPoints = new NativeList<int>(shapePoints.Length, Allocator.Temp);
-            SimplifyPath(shapePoints, LaneSimplificationTolerance, keptPoints);
+            var offsetPath = new NativeArray<ZoneShapePoint>(path.Length, Allocator.Temp);
+            var keptPoints = new NativeList<int>(path.Length, Allocator.Temp);
 
             for (int i = 0; i < laneProfile.LaneDescriptions.Length; i++)
             {
@@ -160,34 +259,68 @@ namespace Runtime.ZoneGraphData
 
                 float laneOffset/*offset from curve center*/ = halfWidth - (currentWidth + laneDesc._width * 0.5f);
                 bool isForward = laneDesc._direction == ZoneLaneDirection.Forward;
+                for (int k = 0; k < path.Length; k++)
+                {
+                    // backward lanes: add points in reverse so they follow the travel direction
+                    var point = path[isForward ? k : path.Length - 1 - k];
+                    point.Position += point.Right * laneOffset;
+                    point.Tangent = isForward ? point.Tangent : -point.Tangent;
+                    offsetPath[k] = point;
+                }
+                SimplifyPath(offsetPath, LaneSimplificationTolerance, keptPoints);
 
                 lane.PointsBegin = lanePoints.Length;
                 for (int k = 0; k < keptPoints.Length; k++)
                 {
-                    // backward lanes: add points in reverse so they follow the travel direction
-                    var shapePoint = shapePoints[keptPoints[isForward ? k : keptPoints.Length - 1 - k]];
-                    lanePoints.Add(shapePoint.Position + math.normalizesafe(shapePoint.Right) * laneOffset);
-                    laneUpVectors.Add(shapePoint.Up);
-                    laneTangentVectors.Add(math.normalizesafe(isForward ? shapePoint.Tangent : -shapePoint.Tangent));
+                    var point = offsetPath[keptPoints[k]];
+                    lanePoints.Add(point.Position);
+                    laneUpVectors.Add(point.Up);
+                    if (k > 0 && k < keptPoints.Length - 1)
+                    {
+                        float3 next = offsetPath[keptPoints[k + 1]].Position;
+                        point.Tangent = SafeDirection(next - offsetPath[keptPoints[k - 1]].Position,
+                            math.normalizesafe(next - point.Position, math.forward()));
+                    }
+                    laneTangentVectors.Add(point.Tangent);
                 }
                 lane.PointsEnd = lanePoints.Length;
+
+                // two points are a ring lane that shrank to nothing on the inside of the ring
+                if (isClosed && keptPoints.Length > 2 && math.distance(lanePoints[lane.PointsBegin], lanePoints[lane.PointsEnd - 1]) < ConnectionTolerance)
+                {
+                    AddSelfLinks(currentLaneIndex, internalLinks);
+                }
 
                 currentWidth += laneDesc._width;
                 lanes.Add(lane);
             }
 
             keptPoints.Dispose();
+            offsetPath.Dispose();
         }
 
-        /* Max distance (m) a removed shape point may lie from the simplified polyline. */
-        public const float LaneSimplificationTolerance = 0.05f;
+        /*A ring lane continues into itself.*/
+        private static void AddSelfLinks(int laneIndex, NativeList<ZoneShapeLaneInternalLink> internalLinks)
+        {
+            internalLinks.Add(new ZoneShapeLaneInternalLink
+            {
+                LaneIndex = laneIndex,
+                LinkData = new ZoneLaneLinkData { DestinationLaneIndex = laneIndex, Type = ZoneLaneLinkType.Incoming }
+            });
+            internalLinks.Add(new ZoneShapeLaneInternalLink
+            {
+                LaneIndex = laneIndex,
+                LinkData = new ZoneLaneLinkData { DestinationLaneIndex = laneIndex, Type = ZoneLaneLinkType.Outgoing }
+            });
+        }
 
         /* Douglas-Peucker simplification (Unreal: UE::ZoneShape::Utilities::SimplifyShape). Shapes are sampled densely
            (ZoneShape._pointsSpacing, 1 cm by default) but agents' short paths and cached lanes only hold a few points
            (ZoneGraphShortPath.MaxPoints = 3), so without simplification an agent could only advance a couple of centimeters
            per path and would re-plan every frame. Outputs the indices of the kept points in order; first and last are
-           always kept. */
-        public static void SimplifyPath(in NativeArray<ZoneShapePoint> points, float tolerance, NativeList<int> outKeptIndices)
+           always kept. With a halfWidth, a point also stays when leaving it out would move the edge of a road that wide
+           (a straight road that tilts sideways). */
+        public static void SimplifyPath(in NativeArray<ZoneShapePoint> points, float tolerance, NativeList<int> outKeptIndices, float halfWidth = 0.0f)
         {
             outKeptIndices.Clear();
             if (points.Length <= 2)
@@ -208,14 +341,19 @@ namespace Runtime.ZoneGraphData
                 var range = stack[stack.Length - 1];
                 stack.RemoveAt(stack.Length - 1);
 
-                float3 start = points[range.x].Position;
-                float3 end = points[range.y].Position;
+                var start = points[range.x];
+                var end = points[range.y];
                 float maxDistanceSq = -1.0f;
                 int farthest = -1;
                 for (int i = range.x + 1; i < range.y; i++)
                 {
-                    float t = ZoneGraphQuery.ClosestTimeOnSegment(points[i].Position, start, end);
-                    float distanceSq = math.distancesq(points[i].Position, math.lerp(start, end, t));
+                    float t = ZoneGraphQuery.ClosestTimeOnSegment(points[i].Position, start.Position, end.Position);
+                    float distanceSq = math.distancesq(points[i].Position, math.lerp(start.Position, end.Position, t));
+                    if (halfWidth > 0.0f)
+                    {
+                        float tiltSq = math.distancesq(points[i].Up, math.lerp(start.Up, end.Up, t));
+                        distanceSq = math.max(distanceSq, tiltSq * halfWidth * halfWidth);
+                    }
                     if (distanceSq > maxDistanceSq)
                     {
                         maxDistanceSq = distanceSq;
@@ -436,7 +574,7 @@ namespace Runtime.ZoneGraphData
         
         /*Builds ZoneGraphStorage.LaneLinks and fills LinksBegin/LinksEnd of every lane (port of FZoneGraphBuilder::ConnectLanes).
           Per source lane, links are appended in this order:
-            1. internal links from AddAdjacentLaneLinks (adjacent lanes of the same spline),
+            1. internal links: adjacent lanes of the same spline, and ring lanes to themselves,
             2. lanes whose END touches our START in another zone      -> Incoming,
                lanes whose START touches our START in the same zone   -> Adjacent | Splitting,
             3. lanes whose START touches our END in another zone      -> Outgoing,
@@ -474,7 +612,7 @@ namespace Runtime.ZoneGraphData
             NativeHierarchicalHashGrid2D<LanePointID> linkGrid =
                 new NativeHierarchicalHashGrid2D<LanePointID>(1, 1, 10.0f);
 
-            const float connectionTolerance = 0.2f;
+            const float connectionTolerance = ConnectionTolerance;
             float connectionToleranceSq = math.pow(connectionTolerance, 2);
             float3 connectionToleranceExtent =
                 new float3(connectionTolerance, connectionTolerance, connectionTolerance);

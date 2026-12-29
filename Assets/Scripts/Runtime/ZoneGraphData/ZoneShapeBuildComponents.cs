@@ -27,6 +27,8 @@ namespace Runtime.ZoneGraphData
     public struct RegisteredShapeComponent : IComponentData, IEnableableComponent//todo enableable??
     {
         public ZoneShapeType ShapeType;
+        /* The road is a ring: its last point repeats the first one and its lanes continue into themselves. */
+        public bool IsClosed;
     }
 
     /* World bounds of the sub shape curve (without lane width), meant for hash grid registration. */
