@@ -1,6 +1,5 @@
 ﻿using System.Reflection;
 using Dreamteck.Splines;
-using Unity.VisualScripting;
 using UnityEditor;
 using UnityEditor.UIElements;
 using UnityEngine;
