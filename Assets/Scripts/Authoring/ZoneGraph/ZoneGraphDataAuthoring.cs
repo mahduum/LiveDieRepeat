@@ -1,31 +1,24 @@
-﻿using Unity.Entities;
+using Authoring;
+using Unity.Entities;
 using UnityEngine;
 
 namespace Runtime.ZoneGraphData
 {
-    /*will create entity that will then get processed by the builder system*/
-    public class ZoneGraphDataAuthoring : MonoBehaviour//authoring?//todo systemBase for global large data
+    /* Brings the build settings of the zone graph into the game. Optional: without it the defaults apply. The graph itself is not baked,
+       ZoneGraphBuildSystem builds it from the loaded roads. */
+    public class ZoneGraphDataAuthoring : MonoBehaviour
     {
-        //todo!
-        
-        //search for all zone shapes in this scene
-        //can be done by accessing static system, but the static system is only available in the scene playmode
-        
-        //test solutions:
-        //create blob ref asset and attach it to this as and entity
-        /*
-         * 1. Everything in ZoneGraphStorage except for BVTree and Bounds can be packed inside Blob Asset
-         * 2. 
-         */
+        [SerializeField] private ZoneGraphSettings _settings;
+
         private class ZoneGraphDataBaker : Baker<ZoneGraphDataAuthoring>
         {
             public override void Bake(ZoneGraphDataAuthoring authoring)
             {
-                var entity = GetEntity(TransformUsageFlags.None);
-                AddComponent(entity, new ZoneGraphDataSource());
+                DependsOn(authoring._settings);
+                var settings = authoring._settings != null ? authoring._settings.ToComponent() : ZoneGraphBuildSettings.Default;
+                settings.SourceId = PermanentId.Of(authoring);
+                AddComponent(GetEntity(TransformUsageFlags.None), settings);
             }
         }
     }
-    
-    //todo add scene tag
 }

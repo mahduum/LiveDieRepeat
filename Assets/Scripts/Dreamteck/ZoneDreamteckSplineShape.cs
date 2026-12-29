@@ -1,114 +1,67 @@
-﻿using System;
 using System.Collections.Generic;
 using Data;
 using Dreamteck.Splines;
 using DreamTeckExtensions;
+using Runtime.ZoneGraphData;
+using Unity.Collections;
 using Unity.Mathematics;
 using UnityEngine;
-using Runtime.ZoneGraphData;
-using Object = UnityEngine.Object;
 
 namespace Runtime
 {
-    /* Zone shape driven by a Dreamteck SplineComputer (single sub shape). Lane profile comes from
-       DreamTeckSplineLaneProfileProvider (lanes defined per SplineMesh channel). Bounds come from the baked SplineMesh. */
+    /* Zone shape driven by a Dreamteck SplineComputer (one road). The lane profile comes from DreamTeckSplineLaneProfileProvider (lanes
+       defined per SplineMesh channel). */
     public class ZoneDreamteckSplineShape : ZoneShape
     {
+        /* Lanes are placed above the road mesh. */
+        private const float HeightAboveSpline = 0.2f;
+
         [SerializeField] private DreamTeckSplineLaneProfileProvider _laneProfileProvider;
         [SerializeField] private SplineComputer _splineComputer;
         [SerializeField] private GameObject _segmentPrefab;
-        //todo make channels configurable, make a middle interface that introduces the lane profile
-        //and with that it automatically sets channels, offsets etc.
-        //override mesh offset
-        //add interface ILaneProfile, the shape will provide the profile, width, spacing etc. the problem is direction
-        //todo make a partial class that will provide zone graph setting
-        //consider adding additional data from spline mesh, within one channel there can be multiple lanes
-        //how many lanes a single channel has etc.
-        
-        //todo optionally update shape other relative data, have OnShapeUpdated, for example profile width etc.
 
         public override ZoneShapeType ShapeType => ZoneShapeType.Spline;
 
-        public override Component GetBakerDependency()//todo should be profile provider instead?
-        {
-            return _splineComputer;//todo or lane profile
-        }
+        public override Component GetBakerDependency() => _splineComputer;
 
-        protected override void SubscribeOnShapeChanged()
-        {
-            _splineComputer.onRebuild += OnShapeChanged;
-        }
+        public override IZoneLaneProfile GetZoneLaneProfile() => _laneProfileProvider;
 
-        protected override void UnsubscribeOnShapeChanged()
+        /* Dreamteck has several kinds of curves, so the road follows its samples: every sample that shapes the curve becomes a sharp
+           control point. The road ends get a handle, which gives them the exact direction. */
+        public override List<ZoneShapePath> GetPaths()
         {
-            _splineComputer.onRebuild -= OnShapeChanged;
-        }
+            var path = new ZoneShapePath();
+            var paths = new List<ZoneShapePath> { path };
+            if (_splineComputer == null || _splineComputer.sampleCount < 2) return paths;
+            path.IsClosed = _splineComputer.isClosed;
 
-        public override bool IsSubShapeClosed(int index) => _splineComputer.isClosed;
-
-        public override List<ZoneShapePoint>[] GetShapesAsPoints()
-        {
-            return new List<ZoneShapePoint>[1] { GetShapeAsPoints() };
-        }
-        
-        /* Samples are taken through the SplineComputer indexer, which returns world space samples (Dreamteck transforms
-           them only when the computer is in Local space). Previously rawSamples (untransformed) were used: the position was
-           transformed manually but forward/up/right were not (wrong lanes on rotated objects), positions got transformed
-           twice in World space mode, and sampleCount (optimized collection) was used to index rawSamples (different length). */
-        public List<ZoneShapePoint> GetShapeAsPoints()
-        {
-            var sampleCount = _splineComputer.sampleCount;
-            List<ZoneShapePoint> curves = new List<ZoneShapePoint>(sampleCount);
-
-            // closed splines repeat the first sample at the end, which is what the graph builder expects
-            for (var index = 0; index < sampleCount; index++)
+            // The indexer returns world space samples. A closed spline repeats its first sample at the end.
+            var samples = new NativeArray<ZoneShapePoint>(_splineComputer.sampleCount, Allocator.Temp);
+            for (int i = 0; i < samples.Length; i++)
             {
-                SplineSample splineSample = _splineComputer[index];
-                curves.Add(new ZoneShapePoint()
-                {
-                    // lifted 0.2 m so lanes are drawn/placed above the road mesh surface
-                    Position = (float3)splineSample.position + new float3(0f, 0.2f, 0f),
-                    Tangent = splineSample.forward,
-                    Up = splineSample.up,
-                    Right = splineSample.right
-                });
+                SplineSample sample = _splineComputer[i];
+                samples[i] = new ZoneShapePoint { Position = (float3)sample.position + new float3(0f, HeightAboveSpline, 0f), Tangent = sample.forward, Up = sample.up };
             }
 
-            return curves;
-        }
-
-        public override List<MinMaxAABB> GetShapesBounds()
-        {
-            return new List<MinMaxAABB>(){GetShapeBounds()};
-        }
-
-        public override IZoneLaneProfile GetZoneLaneProfile()//maybe dream teck component
-        {
-            return _laneProfileProvider;
-        }
-
-        public MinMaxAABB GetShapeBounds()
-        {
-            var splineMesh = _splineComputer.GetComponent<SplineMesh>();
-            if (splineMesh == null)
+            var kept = new NativeList<int>(Allocator.Temp);
+            float halfWidth = _laneProfileProvider != null ? _laneProfileProvider.GetLanesTotalWidth() * 0.5f : 0f;
+            ZoneShapeUtilities.SimplifyPath(samples, ZoneGraphBuildSettings.Default.TessellationTolerance, kept, halfWidth);
+            int count = path.IsClosed ? kept.Length - 1 : kept.Length;
+            for (int i = 0; i < count; i++)
             {
-                return default;
+                var sample = samples[kept[i]];
+                path.Points.Add(new ZoneRoadPoint { Position = sample.Position, Up = sample.Up });
             }
-
-#if UNITY_EDITOR // Dreamteck can bake meshes only in the editor
-            if (splineMesh.baked == false)
+            if (!path.IsClosed && count >= 2)
             {
-                splineMesh.Bake(true, true);
+                var first = path.Points[0];
+                var last = path.Points[count - 1];
+                first.HandleOut = (float3)samples[0].Tangent * math.distance(first.Position, path.Points[1].Position) / 3f;
+                last.HandleIn = -(float3)samples[samples.Length - 1].Tangent * math.distance(last.Position, path.Points[count - 2].Position) / 3f;
+                path.Points[0] = first;
+                path.Points[count - 1] = last;
             }
-#endif
-
-            var bounds = splineMesh.GetComponent<MeshFilter>().sharedMesh.bounds;
-            
-            return new MinMaxAABB()
-            {
-                Max = bounds.center + bounds.extents,
-                Min = bounds.center - bounds.extents
-            };
+            return paths;
         }
     }
 }

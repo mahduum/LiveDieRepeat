@@ -122,12 +122,11 @@ namespace ZoneGraphTests
         [Test]
         public void Agent_KeepsSpeedInCurves()
         {
-            var points = new ZoneShapePoint[181];
+            var points = new ZoneRoadPoint[181];
             for (int i = 0; i < points.Length; i++)
             {
                 math.sincos(math.radians(i * 0.5f), out float sin, out float cos);
-                var tangent = new float3(sin, 0, cos);
-                points[i] = new ZoneShapePoint { Position = new float3(60 - 60 * cos, 0, 60 * sin), Tangent = tangent, Up = math.up(), Right = math.cross(math.up(), tangent) };
+                points[i] = new ZoneRoadPoint { Position = new float3(60 - 60 * cos, 0, 60 * sin), Up = math.up() };
             }
             Spawn(1, default, float3.zero, (OneLane, points));
             const int frames = 100;
@@ -234,10 +233,53 @@ namespace ZoneGraphTests
             Assert.That(Position().z - before, Is.GreaterThan(1f), "the agent is stuck");
         }
 
-        private static ZoneLaneDesc[] Tagged(uint tags) => new[] { ZoneGraphTestBuilder.Lane(3f, ZoneLaneDirection.Forward, tags) };
-        private static ZoneShapePoint[] Road(params float3[] corners) => ZoneGraphTestBuilder.Polyline(0f, corners);
+        /* Real roads, the real build system and agents: the graph is rebuilt while they drive, without waiting for their jobs. */
+        [Test]
+        public void Agent_KeepsItsRoadWhenGraphIsRebuilt()
+        {
+            Spawn(new float3(0, 0, 0), new float3(0, 0, 0), new float3(0, 0, 100)); // only for the agent and its systems
+            var entities = _world.EntityManager;
+            entities.DestroyEntity(_graph);
+            entities.SetComponentData(_agent, new ZoneGraphLaneLocationFragment { LaneHandle = ZoneGraphLaneHandle.Default });
+            var simulation = _world.GetExistingSystemManaged<SimulationSystemGroup>();
+            var build = _world.GetOrCreateSystem<ZoneGraphBuildSystem>();
+            simulation.AddSystemToUpdateList(build);
+            simulation.SortSystems();
+            using var profiles = new ZoneGraphTestBuilder();
+            var own = RoadBuilderTests.AddRoadEntity(entities, profiles, 1000, new float3(0, 0, 0), new float3(0, 0, 100));
+            Run(20);
+            ulong Road() => entities.GetComponentData<ZoneGraphDataSource>(build).Storage.Value.LaneKeys[Lane().LaneHandle.Index].Road;
+            ZoneGraphLaneLocationFragment Lane() => entities.GetComponentData<ZoneGraphLaneLocationFragment>(_agent);
+            uint Generation() => entities.GetComponentData<ZoneGraphDataSource>(build).Storage.Value.DataHandle.Generation;
+            Assert.AreEqual(1000ul, Road());
+            float3 previous = Position();
 
-        private void BuildGraph(params (ZoneLaneDesc[] profile, ZoneShapePoint[] points)[] roads)
+            // Roads with lower ids move every lane to another index. Far away, so an old index gives a visible jump.
+            for (ulong id = 1; id <= 20; id++)
+            {
+                uint generation = Generation();
+                RoadBuilderTests.AddRoadEntity(entities, profiles, id, new float3(500, 0, 0), new float3(500, 0, 100));
+                Step();
+                Step();
+                _world.EntityManager.CompleteAllTrackedJobs();
+                Assert.AreNotEqual(generation, Generation(), "not rebuilt");
+                Assert.AreEqual(Generation(), Lane().LaneHandle.DataHandle.Generation, "old handle");
+                Assert.AreEqual(1000ul, Road(), "the agent is on another road");
+                Assert.That(math.distance(Position(), previous), Is.LessThan(Speed * DeltaTime * 4f), "the agent jumped");
+                previous = Position();
+            }
+            Assert.That(previous.z, Is.GreaterThan(5f), "the agent does not drive");
+
+            using (var all = entities.CreateEntityQuery(typeof(ZoneRoad))) entities.DestroyEntity(all);
+            Run(5);
+            Assert.IsFalse(Lane().LaneHandle.IsValid(), "the lane is gone");
+            Assert.AreEqual(previous, Position());
+        }
+
+        private static ZoneLaneDesc[] Tagged(uint tags) => new[] { ZoneGraphTestBuilder.Lane(3f, ZoneLaneDirection.Forward, tags) };
+        private static ZoneRoadPoint[] Road(params float3[] corners) => ZoneGraphTestBuilder.Polyline(corners);
+
+        private void BuildGraph(params (ZoneLaneDesc[] profile, ZoneRoadPoint[] points)[] roads)
         {
             using var builder = new ZoneGraphTestBuilder();
             foreach (var (profile, points) in roads) builder.AddRoad(profile, points, _roadsAreClosed);
@@ -257,13 +299,13 @@ namespace ZoneGraphTests
         /* One road per pair of neighbouring corners and one agent. */
         private void Spawn(float3 position, params float3[] corners)
         {
-            var roads = new (ZoneLaneDesc[], ZoneShapePoint[])[corners.Length - 1];
+            var roads = new (ZoneLaneDesc[], ZoneRoadPoint[])[corners.Length - 1];
             for (int i = 0; i < roads.Length; i++) roads[i] = (OneLane, Road(corners[i], corners[i + 1]));
             Spawn(1, default, position, roads);
         }
 
         /* Agents with the components of ZoneGraphAgentAuthoring and the systems that move them. */
-        private void Spawn(int agentCount, ZoneGraphTagFilter filter, float3 position, params (ZoneLaneDesc[], ZoneShapePoint[])[] roads)
+        private void Spawn(int agentCount, ZoneGraphTagFilter filter, float3 position, params (ZoneLaneDesc[], ZoneRoadPoint[])[] roads)
         {
             BuildGraph(roads);
             var entities = _world.EntityManager;
@@ -293,13 +335,15 @@ namespace ZoneGraphTests
 
         private void Run(int frames)
         {
-            for (int i = 0; i < frames; i++)
-            {
-                _time += DeltaTime;
-                _world.SetTime(new TimeData(_time, DeltaTime));
-                _world.GetExistingSystemManaged<SimulationSystemGroup>().Update();
-            }
+            for (int i = 0; i < frames; i++) Step();
             _world.EntityManager.CompleteAllTrackedJobs();
+        }
+
+        private void Step()
+        {
+            _time += DeltaTime;
+            _world.SetTime(new TimeData(_time, DeltaTime));
+            _world.GetExistingSystemManaged<SimulationSystemGroup>().Update();
         }
 
         private float3 Position() => _world.EntityManager.GetComponentData<LocalTransform>(_agent).Position;

@@ -10,7 +10,7 @@ using UnityEngine.SceneManagement;
 namespace ZoneGraphTests
 {
     /* Bakes GameObjects with the real bakers and baking systems inside a preview scene, first completely and then, on
-       request, incrementally as an open subscene does. The Entities baking entry points are internal, hence reflection. */
+       request, incrementally as an open subscene does. The graph is built from the baked roads by the runtime system. The Entities baking entry points are internal, hence reflection. */
     internal sealed class BakeHarness : IDisposable
     {
         private const BindingFlags Any = BindingFlags.Instance | BindingFlags.Static | BindingFlags.Public | BindingFlags.NonPublic;
@@ -45,7 +45,8 @@ namespace ZoneGraphTests
         {
             get
             {
-                using var query = World.EntityManager.CreateEntityQuery(typeof(ZoneGraphDataSource));
+                World.GetOrCreateSystem<ZoneGraphBuildSystem>().Update(World.Unmanaged); // as the game and the editor world do
+                using var query = new EntityQueryBuilder(Unity.Collections.Allocator.Temp).WithAll<ZoneGraphDataSource>().WithOptions(EntityQueryOptions.IncludeSystems).Build(World.EntityManager);
                 return query.GetSingleton<ZoneGraphDataSource>().Storage;
             }
         }

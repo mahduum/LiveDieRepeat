@@ -1,137 +1,90 @@
-using System;
-using Data;
+using System.Collections.Generic;
 using Runtime;
 using Runtime.ZoneGraphData;
 using Unity.Collections;
 using Unity.Entities;
-using Unity.Mathematics;
 using UnityEngine;
 
 namespace Authoring
 {
-    //make similar to "Changed" component when we edit the curve
-    /* Authoring for one ZoneShape. The baker creates additional entities carrying everything ZoneGraphBuildSystem needs:
-       points buffer, lane profile blob, shape type, 2D bounds.
-         - spline shapes: one entity PER SUB SHAPE (e.g. per spline in a container), each becomes its own zone,
-         - polygon shapes: ONE entity with all paths concatenated + a ZoneShapePathRange buffer, becomes one zone.
-       The primary entity only gets an (unused yet) ZoneShapeChangesComponent buffer. */
+    /* Bakes a ZoneShape into road entities (ZoneRoad + ZoneRoadPoint): one per spline, or a single one for all paths of a junction. */
     public class ZoneShapeAuthoringComponent : MonoBehaviour
     {
         [SerializeField] private ZoneShape _zoneShape;
-        //todo get indicies of entites to bake, baking system can update changes...
-        //add temporary baking type to 
-        
-        class Baker : Baker<ZoneShapeAuthoringComponent>
+
+        private class Baker : Baker<ZoneShapeAuthoringComponent>
         {
             public override void Bake(ZoneShapeAuthoringComponent authoring)
             {
-                if (authoring._zoneShape == null)
+                var shape = authoring._zoneShape;
+                if (shape == null)
                 {
                     Debug.LogWarning($"{authoring.name}: ZoneShapeAuthoringComponent has no ZoneShape assigned, nothing baked.", authoring);
                     return;
                 }
 
                 // Register dependencies first so that assigning a missing profile later triggers a rebake.
-                DependsOn(authoring._zoneShape);
-                var bakerDependency = authoring._zoneShape.GetBakerDependency();
+                DependsOn(shape);
+                var bakerDependency = shape.GetBakerDependency();
                 if (bakerDependency != null)
                 {
                     DependsOn(bakerDependency);
                     DependsOn(bakerDependency.transform); // points are in world space; also covers parents
                 }
 
-                authoring._zoneShape.UpdateRelatedData();
-
-                var laneProfile = authoring._zoneShape.GetZoneLaneProfile();
+                var laneProfile = shape.GetZoneLaneProfile();
                 var laneDescriptions = laneProfile?.GetLaneDescriptions();
-                if (laneProfile == null || laneDescriptions == null || laneDescriptions.Length == 0)
+                if (laneProfile?.GetSourceInstance() != null) DependsOn(laneProfile.GetSourceInstance());
+                if (laneDescriptions == null || laneDescriptions.Length == 0)
                 {
                     Debug.LogWarning($"{authoring.name}: zone shape has no lane profile (or it has no lanes), nothing baked.", authoring);
                     return;
                 }
-                DependsOn(laneProfile.GetSourceInstance());//if get instance, underlying object
-
-                var parentEntity = GetEntity(TransformUsageFlags.None);
-                AddBuffer<ZoneShapeChangesComponent>(parentEntity);
-
-                var shapes = authoring._zoneShape.GetShapesAsPoints();//todo make native array?
-                var shapesBounds = authoring._zoneShape.GetShapesBounds();
 
                 var blobBuilder = new BlobBuilder(Allocator.Temp);
-                ref var laneProfileBlobAsset = ref blobBuilder.ConstructRoot<LaneProfileBlobAsset>();
-                laneProfileBlobAsset.LanesTotalWidth = laneProfile.GetLanesTotalWidth();
-                var laneDescArrayBuilder = blobBuilder.Allocate(ref laneProfileBlobAsset.LaneDescriptions, laneDescriptions.Length);
-                for (int i = 0; i < laneDescriptions.Length; i++)
-                {
-                    laneDescArrayBuilder[i] = laneDescriptions[i];
-                }
-                var laneProfileBlobAssetRef = blobBuilder.CreateBlobAssetReference<LaneProfileBlobAsset>(Allocator.Persistent);
+                ref var root = ref blobBuilder.ConstructRoot<LaneProfileBlobAsset>();
+                var lanes = blobBuilder.Allocate(ref root.LaneDescriptions, laneDescriptions.Length);
+                for (int i = 0; i < laneDescriptions.Length; i++) lanes[i] = laneDescriptions[i];
+                var profile = blobBuilder.CreateBlobAssetReference<LaneProfileBlobAsset>(Allocator.Persistent);
                 blobBuilder.Dispose();
-                AddBlobAsset(ref laneProfileBlobAssetRef, out _);//de-duplicates identical profiles and owns the blob
+                AddBlobAsset(ref profile, out _); // de-duplicates identical profiles and owns the blob
 
-                if (authoring._zoneShape.ShapeType == ZoneShapeType.Polygon)
+                ulong shapeId = PermanentId.Of(authoring);
+                var paths = shape.GetPaths();
+                if (shape.ShapeType == ZoneShapeType.Polygon)
                 {
-                    // A polygon is ONE zone made of several paths: bake a single entity with all path points concatenated
-                    // and a ZoneShapePathRange buffer describing where each path starts/ends.
-                    var polygonEntity = CreateAdditionalEntity(TransformUsageFlags.None);
-                    var pointsBuffer = AddBuffer<ZoneShapePoint>(polygonEntity);
-                    var pathsBuffer = AddBuffer<ZoneShapePathRange>(polygonEntity);
-                    var polygonBounds = MinMaxAABB.Empty;
-                    for (var index = 0; index < shapes.Length; index++)
+                    if (paths.Exists(path => path.IsClosed))
                     {
-                        if (shapes[index].Count < 2) continue; // empty spline
-                        int begin = pointsBuffer.Length;
-                        foreach (var point in shapes[index])
-                        {
-                            pointsBuffer.Add(point);
-                        }
-                        pathsBuffer.Add(new ZoneShapePathRange { Begin = begin, End = pointsBuffer.Length });
-                        polygonBounds.Encapsulate(shapesBounds[index]);
+                        Debug.LogWarning($"{authoring.name}: a path through a junction cannot be closed, its last curve is left out.", authoring);
                     }
-                    AddShapeComponents(polygonEntity, ZoneShapeType.Polygon, false, polygonBounds, laneProfileBlobAssetRef);
+                    AddRoad(shape, PermanentId.Combine(shapeId, 0), false, profile, paths);
                     return;
                 }
-
-                for (var index = 0; index < shapes.Length; index++)
+                for (int i = 0; i < paths.Count; i++)
                 {
-                    if (shapes[index].Count < 2) continue; // empty spline
-                    //todo use only when editing is finished and only proceed with the single shape?
-                    var additionalEntity = CreateAdditionalEntity(TransformUsageFlags.None);
-                    var buffer = AddBuffer<ZoneShapePoint>(additionalEntity);
-                    foreach (var point in shapes[index])
-                    {
-                        buffer.Add(point);
-                    }
-                    //these bounds are not including lane profile width, but it is enough for hash grid 2d
-                    AddShapeComponents(additionalEntity, authoring._zoneShape.ShapeType, authoring._zoneShape.IsSubShapeClosed(index),
-                        shapesBounds[index], laneProfileBlobAssetRef);
+                    AddRoad(shape, PermanentId.Combine(shapeId, i), paths[i].IsClosed, profile, paths.GetRange(i, 1));
                 }
-
-                //todo how to attach changes to main entity?
-                //get system with RegisteredshapeComponent disabled and use bounds to register to grid, and set cell location
-                //reference: void FZoneGraphBuilder::RegisterZoneShapeComponent(UZoneShapeComponent& ShapeComp)
             }
 
-            private void AddShapeComponents(Entity entity, ZoneShapeType shapeType, bool isClosed, MinMaxAABB bounds,
-                BlobAssetReference<LaneProfileBlobAsset> laneProfile)
+            private void AddRoad(ZoneShape shape, ulong id, bool isClosed, BlobAssetReference<LaneProfileBlobAsset> profile, List<ZoneShapePath> paths)
             {
-                AddComponent(entity, new RegisteredShapeComponent { ShapeType = shapeType, IsClosed = isClosed });
-                SetComponentEnabled<RegisteredShapeComponent>(entity, true);//todo true temp for tests
-                AddComponent(entity, new HashGrid2dBoundsComponent { Bounds = bounds });
-                AddComponent(entity, new CellLocationComponent());
-                AddComponent(entity, new LaneProfileComponent { LaneProfile = laneProfile });
+                if (!paths.Exists(path => path.Points.Count >= 2)) return;
+                var entity = CreateAdditionalEntity(TransformUsageFlags.None);
+                AddComponent(entity, new ZoneRoad { Id = id, Type = shape.ShapeType, IsClosed = isClosed, Tags = shape.RoadTags, Profile = profile });
+                var buffer = AddBuffer<ZoneRoadPoint>(entity);
+                for (int p = 0; p < paths.Count; p++)
+                {
+                    var points = paths[p].Points;
+                    for (int i = 0; i < points.Count; i++)
+                    {
+                        var point = points[i];
+                        point.Path = (ushort)p;
+                        // The ends keep their id when points are added between them. Lane keys are made of the end ids.
+                        point.Id = (ushort)(i == 0 ? 0 : i == points.Count - 1 ? 1 : i + 1);
+                        buffer.Add(point);
+                    }
+                }
             }
         }
     }
-
-    //make baking type with points and profile, it could be a dynamic buffer as we may edit the spline
-    //and this buffer will be specific for this entity only!
-    // [BakingType]
-    // public struct ZoneShapePointsComponent : IBufferElementData
-    // {
-    //     public float3 Position;
-    //     public float3 Tangent;
-    //     public float3 Up;
-    //     public float3 Right;
-    // }
 }

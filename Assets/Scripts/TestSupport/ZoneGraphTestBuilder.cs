@@ -9,106 +9,70 @@ using Unity.Mathematics;
 
 namespace ZoneGraphTestSupport
 {
-    /* Builds a ZoneGraphStorage blob from code with the same ZoneShapeUtilities calls, in the same order, as
-       ZoneGraphBuildSystem. For tests and benchmarks that need a graph without GameObjects or baking. */
+    /* Collects roads from code and builds them with ZoneGraphBuilder. For tests and benchmarks that need a graph without GameObjects or
+       baking. Road ids count up from 1, so zones and lanes come out in the order in which the roads were added. */
     public sealed class ZoneGraphTestBuilder : IDisposable
     {
-        private NativeList<float3> _boundaryPoints = new NativeList<float3>(Allocator.Persistent);
-        private NativeList<ZoneData> _zones = new NativeList<ZoneData>(Allocator.Persistent);
-        private NativeList<ZoneLaneData> _lanes = new NativeList<ZoneLaneData>(Allocator.Persistent);
-        private NativeList<float3> _lanePoints = new NativeList<float3>(Allocator.Persistent);
-        private NativeList<float3> _tangents = new NativeList<float3>(Allocator.Persistent);
-        private NativeList<float3> _ups = new NativeList<float3>(Allocator.Persistent);
-        private NativeList<float> _progressions = new NativeList<float>(Allocator.Persistent);
-        private NativeList<ZoneShapeLaneInternalLink> _internalLinks = new NativeList<ZoneShapeLaneInternalLink>(Allocator.Persistent);
-        private MinMaxAABB _bounds = MinMaxAABB.Empty;
+        public ZoneRoadSet Roads = new ZoneRoadSet(Allocator.Persistent);
+        public ZoneGraphBuildSettings Settings = ZoneGraphBuildSettings.Default;
         private readonly Dictionary<ZoneLaneDesc[], BlobAssetReference<LaneProfileBlobAsset>> _profiles =
             new Dictionary<ZoneLaneDesc[], BlobAssetReference<LaneProfileBlobAsset>>();
-
-        public int LaneCount => _lanes.Length;
+        private ulong _lastId;
 
         public static ZoneLaneDesc Lane(float width, ZoneLaneDirection direction, uint tags = 0) =>
             new ZoneLaneDesc { _width = width, _direction = direction, _tags = new ZoneGraphTagMask(tags) };
 
-        /* Points of a polyline, `spacing` metres apart (0 = only the corners). A corner point has the direction of the
-           segment that starts there, like a sampled linear spline. */
-        public static ZoneShapePoint[] Polyline(float spacing, params float3[] corners)
+        /* Sharp control points. */
+        public static ZoneRoadPoint[] Polyline(params float3[] corners)
         {
-            var points = new List<ZoneShapePoint>();
-            for (int c = 0; c < corners.Length - 1; c++)
+            var points = new ZoneRoadPoint[corners.Length];
+            for (int i = 0; i < corners.Length; i++)
             {
-                float length = math.distance(corners[c], corners[c + 1]);
-                int steps = spacing > 0f ? math.max(1, (int)math.round(length / spacing)) : 1;
-                float3 tangent = math.normalize(corners[c + 1] - corners[c]);
-                bool isLast = c == corners.Length - 2;
-                for (int i = 0; i < (isLast ? steps + 1 : steps); i++)
+                points[i] = new ZoneRoadPoint { Position = corners[i], Up = math.up(), Id = (ushort)(i == 0 ? 0 : i == corners.Length - 1 ? 1 : i + 1) };
+            }
+            return points;
+        }
+
+        public void AddRoad(ZoneLaneDesc[] profile, params float3[] corners) => AddRoad(profile, Polyline(corners));
+
+        public void AddRoad(ZoneLaneDesc[] profile, ZoneRoadPoint[] points, bool isClosed = false, uint roadTags = 0) =>
+            Add(ZoneShapeType.Spline, isClosed, roadTags, points, profile);
+
+        public void AddJunction(ZoneLaneDesc[] profile, IReadOnlyList<ZoneRoadPoint[]> paths)
+        {
+            var points = new List<ZoneRoadPoint>();
+            for (int p = 0; p < paths.Count; p++)
+            {
+                foreach (var pathPoint in paths[p])
                 {
-                    points.Add(new ZoneShapePoint
-                    {
-                        Position = math.lerp(corners[c], corners[c + 1], (float)i / steps),
-                        Tangent = tangent, Up = math.up(), Right = math.cross(math.up(), tangent),
-                    });
+                    var point = pathPoint;
+                    point.Path = (ushort)p;
+                    points.Add(point);
                 }
             }
-            return points.ToArray();
+            Add(ZoneShapeType.Polygon, false, 0, points.ToArray(), profile);
         }
 
-        /* Points of a closed road must end with a copy of the first one. */
-        public void AddRoad(ZoneLaneDesc[] profile, ZoneShapePoint[] points, bool isClosed = false)
+        private void Add(ZoneShapeType type, bool isClosed, uint roadTags, ZoneRoadPoint[] points, ZoneLaneDesc[] profile)
         {
-            using var nativePoints = new NativeArray<ZoneShapePoint>(points, Allocator.Temp);
-            ZoneShapeUtilities.AddShapeZoneData(ZoneShapeType.Spline, ref GetProfile(profile).Value, nativePoints, _boundaryPoints,
-                _zones, _lanes, _lanePoints, _tangents, _ups, _progressions, ref _bounds, _internalLinks, isClosed);
+            using var nativePoints = new NativeArray<ZoneRoadPoint>(points, Allocator.Temp);
+            Roads.Add(++_lastId, type, isClosed, new ZoneGraphTagMask(roadTags), nativePoints, ref GetProfile(profile).Value);
         }
 
-        public void AddRoad(ZoneLaneDesc[] profile, params float3[] corners) => AddRoad(profile, Polyline(0f, corners));
-
-        public void AddJunction(ZoneLaneDesc[] profile, IReadOnlyList<ZoneShapePoint[]> paths)
-        {
-            var points = new NativeList<ZoneShapePoint>(Allocator.Temp);
-            var ranges = new NativeArray<ZoneShapePathRange>(paths.Count, Allocator.Temp);
-            for (int i = 0; i < paths.Count; i++)
-            {
-                int begin = points.Length;
-                foreach (var point in paths[i]) points.Add(point);
-                ranges[i] = new ZoneShapePathRange { Begin = begin, End = points.Length };
-            }
-            ZoneShapeUtilities.AddPolygonZoneData(ref GetProfile(profile).Value, points.AsArray(), ranges, _boundaryPoints, _zones, _lanes,
-                _lanePoints, _tangents, _ups, _progressions, ref _bounds, _internalLinks);
-        }
-
-        /* Connects the lanes and returns a new blob owned by the caller. */
+        /* Returns a new blob owned by the caller. */
         public BlobAssetReference<ZoneGraphStorage> Build()
         {
-            var links = ZoneShapeUtilities.ConnectLanes(_internalLinks, _lanes, _lanePoints, _tangents, _ups);
-            var builder = new BlobBuilder(Allocator.Temp);
-            ref var storage = ref builder.ConstructRoot<ZoneGraphStorage>();
-            ZoneShapeUtilities.CopyToBlobArray(_boundaryPoints, ref storage.BoundaryPoints, ref builder);
-            ZoneShapeUtilities.CopyToBlobArray(_zones, ref storage.Zones, ref builder);
-            ZoneShapeUtilities.CopyToBlobArray(_lanes, ref storage.Lanes, ref builder);
-            ZoneShapeUtilities.CopyToBlobArray(_lanePoints, ref storage.LanePoints, ref builder);
-            ZoneShapeUtilities.CopyToBlobArray(_tangents, ref storage.LaneTangentVectors, ref builder);
-            ZoneShapeUtilities.CopyToBlobArray(_ups, ref storage.LaneUpVectors, ref builder);
-            ZoneShapeUtilities.CopyToBlobArray(_progressions, ref storage.LanePointProgressions, ref builder);
-            ZoneShapeUtilities.CopyToBlobArray(links, ref storage.LaneLinks, ref builder);
-            storage.Bounds = _bounds;
-            storage.DataHandle = new ZoneGraphDataHandle(0, 1);
-            var result = builder.CreateBlobAssetReference<ZoneGraphStorage>(Allocator.Persistent);
-            builder.Dispose();
-            return result;
+            Roads.SortAndRemoveDuplicates();
+            return ZoneGraphBuilder.Build(Roads, Settings, new ZoneGraphDataHandle(0, 1));
         }
 
-        private BlobAssetReference<LaneProfileBlobAsset> GetProfile(ZoneLaneDesc[] lanes)
+        public BlobAssetReference<LaneProfileBlobAsset> GetProfile(ZoneLaneDesc[] lanes)
         {
             if (_profiles.TryGetValue(lanes, out var existing)) return existing;
             var builder = new BlobBuilder(Allocator.Temp);
             ref var root = ref builder.ConstructRoot<LaneProfileBlobAsset>();
             var target = builder.Allocate(ref root.LaneDescriptions, lanes.Length);
-            for (int i = 0; i < lanes.Length; i++)
-            {
-                target[i] = lanes[i];
-                root.LanesTotalWidth += lanes[i]._width;
-            }
+            for (int i = 0; i < lanes.Length; i++) target[i] = lanes[i];
             var blob = builder.CreateBlobAssetReference<LaneProfileBlobAsset>(Allocator.Persistent);
             builder.Dispose();
             _profiles.Add(lanes, blob);
@@ -118,8 +82,7 @@ namespace ZoneGraphTestSupport
         public void Dispose()
         {
             foreach (var profile in _profiles.Values) profile.Dispose();
-            _boundaryPoints.Dispose(); _zones.Dispose(); _lanes.Dispose(); _lanePoints.Dispose(); _tangents.Dispose();
-            _ups.Dispose(); _progressions.Dispose(); _internalLinks.Dispose();
+            Roads.Dispose();
         }
     }
 }

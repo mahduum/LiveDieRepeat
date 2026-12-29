@@ -349,7 +349,8 @@ namespace Runtime.ZoneGraphNavigationData
            and marked partial: NextLaneHandle is then NOT carried over, so when the agent reaches the end it re-plans on the
            same lane instead of switching lanes.
            Not ported yet: agentRadius based offsets and anticipation/end-of-path offsets. */
-        public bool RequestPath(in ZoneGraphCachedLaneFragment cachedLane, in ZoneGraphShortPathRequest request, float currentDistanceAlongLane, float agentRadius)
+        public bool RequestPath(in ZoneGraphCachedLaneFragment cachedLane, in ZoneGraphShortPathRequest request, float currentDistanceAlongLane, float agentRadius,
+            float connectionTolerance = ZoneGraphBuildSettings.DefaultConnectionTolerance)
         {
             Reset();
             if (cachedLane.NumPoints < 2)
@@ -437,7 +438,7 @@ namespace Runtime.ZoneGraphNavigationData
                 });
             }
 
-            if (deviation > ZoneShapeUtilities.ConnectionTolerance)
+            if (deviation > connectionTolerance)
             {
                 // Face the joining point instead of sliding sideways towards the lane. Not for the small gaps that linked
                 // lanes may have: the agent would twitch at every such joint.

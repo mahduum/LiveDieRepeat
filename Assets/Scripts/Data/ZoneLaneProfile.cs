@@ -25,6 +25,9 @@ namespace Data
 
         [SerializeField] public ZoneLaneDesc[] _lanes;
 
+        /* Only grows, so the id of a deleted lane is never given to another one. */
+        [SerializeField, HideInInspector] private int _nextLaneId;
+
         public event Action OnLaneProfileUpdated;
 
         public ZoneLaneDesc[] GetLaneDescriptions() => _lanes;
@@ -47,8 +50,22 @@ namespace Data
 
         private void OnValidate()
         {
+            AssignLaneIds();
             OnLaneProfileUpdated?.Invoke();
+        }
 
+        /* New lanes, which the inspector creates as copies of another one, get the next free id. */
+        private void AssignLaneIds()
+        {
+            if (_lanes == null) return;
+            var used = new System.Collections.Generic.HashSet<ushort>();
+            foreach (var lane in _lanes) _nextLaneId = Mathf.Max(_nextLaneId, lane._id + 1);
+            for (int i = 0; i < _lanes.Length; i++)
+            {
+                if (used.Add(_lanes[i]._id)) continue;
+                _lanes[i]._id = (ushort)_nextLaneId++;
+                used.Add(_lanes[i]._id);
+            }
         }
     }
 
@@ -73,6 +90,11 @@ namespace Data
         //tags are initialized to max int number
 
         public ZoneGraphTagMask _tags;
+
+        /* Permanent id of the lane in its profile, so that lanes keep their identity when others are added or reordered. Assigned
+           by ZoneLaneProfile. When the ids of a profile are not unique, the position in the profile counts instead; that is always so for
+           Dreamteck roads, whose lanes have no ids yet. */
+        [HideInInspector] public ushort _id;
 
         public static bool operator ==(ZoneLaneDesc laneDescLeft, ZoneLaneDesc laneDescRight)
         {

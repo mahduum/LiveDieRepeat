@@ -54,9 +54,17 @@ namespace Runtime.ZoneGraphNavigationSystems
                 ref ZoneGraphAgentRandom random)
             {
                 ref var storage = ref Storage.Value;
-                if (laneLocation.LaneHandle.IsValid() && laneLocation.LaneHandle.DataHandle == storage.DataHandle)
+                if (storage.Contains(laneLocation.LaneHandle))
                 {
                     return;
+                }
+
+                // Its lane belongs to an older graph. Until a lane is found the agent has neither lane nor path, so nothing reads
+                // the old indices.
+                if (laneLocation.LaneHandle.IsValid())
+                {
+                    laneLocation = new ZoneGraphLaneLocationFragment { LaneHandle = ZoneGraphLaneHandle.Default };
+                    shortPath.Reset();
                 }
 
                 if (random.Value.state == 0)
@@ -92,6 +100,7 @@ namespace Runtime.ZoneGraphNavigationSystems
             private void Execute(in ZoneGraphAgentSettings settings, in ZoneGraphLaneLocationFragment laneLocation,
                 ref ZoneGraphCachedLaneFragment cachedLane)
             {
+                if (!Storage.Value.Contains(laneLocation.LaneHandle)) return;
                 cachedLane.CacheLaneData(ref Storage.Value, laneLocation.LaneHandle, laneLocation.DistanceAlongLane,
                     laneLocation.LaneLength, settings.CacheInflateDistance);
             }
@@ -109,7 +118,7 @@ namespace Runtime.ZoneGraphNavigationSystems
                 ref ZoneGraphShortPath shortPath, ref FMassZoneGraphPathRequestFragment pathRequest,
                 ref ZoneGraphAgentRandom random)
             {
-                if (!laneLocation.LaneHandle.IsValid())
+                if (!Storage.Value.Contains(laneLocation.LaneHandle))
                 {
                     return;
                 }
@@ -166,7 +175,8 @@ namespace Runtime.ZoneGraphNavigationSystems
                 EndOfPathIntent = nextLane.IsValid() ? MovementAction.Move : MovementAction.Stand,
             };
             float leftoverDistance = shortPath.LeftoverDistance;
-            shortPath.RequestPath(cachedLane, pathRequest.PathRequest, laneLocation.DistanceAlongLane, settings.AgentRadius);
+            shortPath.RequestPath(cachedLane, pathRequest.PathRequest, laneLocation.DistanceAlongLane, settings.AgentRadius,
+                storage.ConnectionTolerance);
             shortPath.ProgressDistance = leftoverDistance;
         }
 

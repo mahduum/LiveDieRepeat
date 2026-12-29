@@ -136,9 +136,10 @@ namespace Runtime.ZoneGraphNavigationSystems
                 shortPath.LeftoverDistance = math.min(progress - pathLength, step);
                 laneLocation.DistanceAlongLane = shortPath.TargetDistanceAlongLane;
 
-                if (shortPath.NextLaneHandle.IsValid())
+                // a next lane of an older graph is ignored, the agent then plans again from where it is
+                ref var storage = ref Storage.Value;
+                if (storage.Contains(shortPath.NextLaneHandle))
                 {
-                    ref var storage = ref Storage.Value;
                     ZoneGraphQuery.GetLaneLength(ref storage, (uint)shortPath.NextLaneHandle.Index, out var nextLaneLength);
                     laneLocation.LaneHandle = shortPath.NextLaneHandle;
                     // outgoing lanes and opposite adjacent (U-turn) lanes both start next to our end point

@@ -92,7 +92,7 @@ namespace ZoneGraphTests
             using var builder = new ZoneGraphTestBuilder();
             var lane = new[] { Forward(3f) };
             if (!isFirst) builder.AddRoad(lane, new float3(50, 0, 0), new float3(50, 0, 10));
-            var point = ZoneGraphTestBuilder.Polyline(0f, float3.zero, new float3(0, 0, 1))[0];
+            var point = ZoneGraphTestBuilder.Polyline(float3.zero, new float3(0, 0, 1))[0];
             builder.AddRoad(lane, Enumerable.Repeat(point, equalPoints).ToArray());
             builder.AddRoad(lane, new float3(0, 0, 0), new float3(0, 0, 30));
             using var blob = builder.Build();
@@ -108,8 +108,8 @@ namespace ZoneGraphTests
         {
             using var builder = new ZoneGraphTestBuilder();
             var lane = new[] { Forward(3f) };
-            var good = ZoneGraphTestBuilder.Polyline(0f, new float3(0, 0, 0), new float3(0, 0, 10));
-            var paths = new System.Collections.Generic.List<ZoneShapePoint[]> { new ZoneShapePoint[0], new[] { good[0] }, new[] { good[0], good[0] } };
+            var good = ZoneGraphTestBuilder.Polyline(new float3(0, 0, 0), new float3(0, 0, 10));
+            var paths = new System.Collections.Generic.List<ZoneRoadPoint[]> { new ZoneRoadPoint[0], new[] { good[0] }, new[] { good[0], good[0] } };
             if (hasUsablePath) paths.Insert(1, good);
             builder.AddJunction(lane, paths);
             builder.AddRoad(lane, new float3(0, 0, 10), new float3(0, 0, 40));
@@ -130,7 +130,7 @@ namespace ZoneGraphTests
                 : new[] { new float3(0, 0, 0), new float3(0, 0, 0), new float3(20, 0, 0), new float3(20, 0, 0) };
             var spline = new Spline { Closed = closed };
             foreach (var corner in corners) spline.Add(new BezierKnot(corner), TangentMode.Linear);
-            var road = ZoneGraphRoadSet.CreateRoad("road", Profile(Forward(3f), Backward(3f)), false, 0.1f, spline);
+            var road = ZoneGraphRoadSet.CreateRoad("road", Profile(Forward(3f), Backward(3f)), false, spline);
             using var bake = new BakeHarness(new[] { new GameObject("data", typeof(ZoneGraphDataAuthoring)), road });
             ref var graph = ref bake.Graph.Value;
             GraphBaselineTests.AssertPoint(closed ? new float3(1.5f, 0, 1.5f) : new float3(0, 0, -1.5f), graph.LanePoints[graph.Lanes[0].PointsBegin]);
@@ -144,7 +144,7 @@ namespace ZoneGraphTests
             var spline = new Spline();
             spline.Add(new BezierKnot(new float3(0, 0, 0)), TangentMode.Broken);
             spline.Add(new BezierKnot(new float3(10, 0, 20), new float3(-10, 0, -10), new float3(10, 0, 10), quaternion.identity), TangentMode.Broken);
-            var road = ZoneGraphRoadSet.CreateRoad("road", Profile(Forward(3f), new ZoneLaneDesc { _width = 15f, _direction = ZoneLaneDirection.None }), false, 0.01f, spline);
+            var road = ZoneGraphRoadSet.CreateRoad("road", Profile(Forward(3f), new ZoneLaneDesc { _width = 15f, _direction = ZoneLaneDirection.None }), false, spline);
             using var bake = new BakeHarness(new[] { new GameObject("data", typeof(ZoneGraphDataAuthoring)), road });
             GraphBaselineTests.AssertPoint(new float3(7.5f, 0, 0), bake.Graph.Value.LanePoints[0], 0.06f);
         }
@@ -185,7 +185,7 @@ namespace ZoneGraphTests
         {
             using var builder = new ZoneGraphTestBuilder();
             builder.AddRoad(new[] { Forward(3f), Backward(3f) },
-                ZoneGraphTestBuilder.Polyline(0.1f, new float3(0, 0, 0), new float3(0, 0, 20), new float3(20, 0, 20)));
+                ZoneGraphTestBuilder.Polyline(new float3(0, 0, 0), new float3(0, 0, 20), new float3(20, 0, 20)));
             using var blob = builder.Build();
             ref var graph = ref blob.Value;
 
@@ -203,7 +203,7 @@ namespace ZoneGraphTests
             {
                 spline.Add(new BezierKnot(corner), TangentMode.Linear);
             }
-            var road = ZoneGraphRoadSet.CreateRoad("road", Profile(Forward(3f), Backward(3f)), false, 0.1f, spline);
+            var road = ZoneGraphRoadSet.CreateRoad("road", Profile(Forward(3f), Backward(3f)), false, spline);
             using var bake = new BakeHarness(new[] { new GameObject("data", typeof(ZoneGraphDataAuthoring)), road });
             ref var graph = ref bake.Graph.Value;
             AssertPassesThrough(ref graph, 0, 0.01f, new float3(1.5f, 0, 10), new float3(1.5f, 0, 18.537f), new float3(10, 0, 18.537f));
@@ -231,7 +231,7 @@ namespace ZoneGraphTests
             {
                 spline.Add(new BezierKnot(new float3(0, 0, z), new float3(0, 0, -tangent), new float3(0, 0, tangent), quaternion.identity), mode);
             }
-            return ZoneGraphRoadSet.CreateRoad("road", Profile(lanes), false, 0.1f, spline);
+            return ZoneGraphRoadSet.CreateRoad("road", Profile(lanes), false, spline);
         }
 
         private static void AssertPassesThrough(ref ZoneGraphStorage graph, int lane, float tolerance, params float3[] points)

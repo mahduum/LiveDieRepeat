@@ -69,7 +69,7 @@ namespace ZoneGraphTestSupport
                     if (x > 0) arms.Add(directions[2]);
                     if (z > 0) arms.Add(directions[3]);
 
-                    var paths = new List<ZoneShapePoint[]>();
+                    var paths = new List<ZoneRoadPoint[]>();
                     foreach (var from in arms)
                     {
                         foreach (var to in arms)
@@ -81,7 +81,7 @@ namespace ZoneGraphTestSupport
                     }
                     if (paths.Count > 0) builder.AddJunction(Turn, paths);
 
-                    var walks = new List<ZoneShapePoint[]>();
+                    var walks = new List<ZoneRoadPoint[]>();
                     foreach (var from in arms)
                     {
                         float3 right = math.cross(math.up(), -from);
@@ -97,23 +97,18 @@ namespace ZoneGraphTestSupport
             }
         }
 
-        private static ZoneShapePoint[] JunctionPath(float3 centre, float3 from, float3 to, float halfSize, float offset) => Bezier(
+        private static ZoneRoadPoint[] JunctionPath(float3 centre, float3 from, float3 to, float halfSize, float offset) => Bezier(
             centre + from * halfSize + math.cross(math.up(), -from) * offset, -from,
-            centre + to * halfSize + math.cross(math.up(), to) * offset, to, 8);
+            centre + to * halfSize + math.cross(math.up(), to) * offset, to);
 
-        private static ZoneShapePoint[] Bezier(float3 start, float3 startDirection, float3 end, float3 endDirection, int segments)
+        private static ZoneRoadPoint[] Bezier(float3 start, float3 startDirection, float3 end, float3 endDirection)
         {
             float handle = math.distance(start, end) * 0.39f;
-            float3 p1 = start + startDirection * handle, p2 = end - endDirection * handle;
-            var points = new ZoneShapePoint[segments + 1];
-            for (int i = 0; i <= segments; i++)
+            return new[]
             {
-                float t = (float)i / segments, s = 1f - t;
-                float3 position = s * s * s * start + 3f * s * s * t * p1 + 3f * s * t * t * p2 + t * t * t * end;
-                float3 tangent = math.normalize(s * s * (p1 - start) + 2f * s * t * (p2 - p1) + t * t * (end - p2));
-                points[i] = new ZoneShapePoint { Position = position, Tangent = tangent, Up = math.up(), Right = math.cross(math.up(), tangent) };
-            }
-            return points;
+                new ZoneRoadPoint { Position = start, HandleOut = startDirection * handle, Up = math.up() },
+                new ZoneRoadPoint { Position = end, HandleIn = -endDirection * handle, Up = math.up(), Id = 1 },
+            };
         }
     }
 }

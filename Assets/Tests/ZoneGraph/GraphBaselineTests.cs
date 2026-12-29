@@ -89,7 +89,7 @@ namespace ZoneGraphTests
                 foreach (var corner in corners) spline.Add(new BezierKnot(corner), mode);
                 var profile = ScriptableObject.CreateInstance<ZoneLaneProfile>();
                 profile._lanes = new[] { ZoneGraphTestBuilder.Lane(3f, ZoneLaneDirection.Forward), ZoneGraphTestBuilder.Lane(3f, ZoneLaneDirection.Backward) };
-                using var bake = new BakeHarness(new[] { new GameObject("data", typeof(ZoneGraphDataAuthoring)), ZoneGraphRoadSet.CreateRoad("ring", profile, false, 0.1f, spline) });
+                using var bake = new BakeHarness(new[] { new GameObject("data", typeof(ZoneGraphDataAuthoring)), ZoneGraphRoadSet.CreateRoad("ring", profile, false, spline) });
                 ref var graph = ref bake.Graph.Value;
                 for (int lane = 0; lane < 2; lane++)
                 {
@@ -110,14 +110,13 @@ namespace ZoneGraphTests
         [Test]
         public void TiltedStraightRoad_LanesFollowTheTilt()
         {
-            var points = new ZoneShapePoint[101];
+            var points = new ZoneRoadPoint[101];
             for (int i = 0; i < points.Length; i++)
             {
                 float angle = math.radians(90f) * math.saturate((i - 40) / 20f);
-                points[i] = new ZoneShapePoint
+                points[i] = new ZoneRoadPoint
                 {
-                    Position = new float3(0, 0, i), Tangent = math.forward(), Up = new float3(-math.sin(angle), math.cos(angle), 0),
-                    Right = new float3(math.cos(angle), math.sin(angle), 0),
+                    Position = new float3(0, 0, i), Up = new float3(-math.sin(angle), math.cos(angle), 0),
                 };
             }
             using var builder = new ZoneGraphTestBuilder();
@@ -191,11 +190,11 @@ namespace ZoneGraphTests
         {
             int size = ZoneGraphCityGenerator.SizeForLanes(65000);
             using var builder = new ZoneGraphTestBuilder();
-            var watch = System.Diagnostics.Stopwatch.StartNew();
             ZoneGraphCityGenerator.AddCity(builder, size);
-            double shapes = watch.Elapsed.TotalSeconds;
+            builder.Build().Dispose(); // Burst compiles in the background on the first run
+            var watch = System.Diagnostics.Stopwatch.StartNew();
             using var blob = builder.Build();
-            Debug.Log($"City {size}x{size}: {blob.Value.Lanes.Length} lanes, {blob.Value.LaneLinks.Length} links, shapes {shapes:F2} s, links and blob {watch.Elapsed.TotalSeconds - shapes:F2} s");
+            Debug.Log($"City {size}x{size}: {blob.Value.Lanes.Length} lanes, {blob.Value.LaneLinks.Length} links, built in {watch.Elapsed.TotalMilliseconds:F0} ms");
             Assert.GreaterOrEqual(blob.Value.Lanes.Length, 65000);
         }
 

@@ -1,4 +1,5 @@
-﻿using Runtime.CoreSystems;
+using Authoring;
+using Runtime.CoreSystems;
 using Runtime.ZoneGraphData;
 using Runtime.ZoneGraphNavigationData;
 using Unity.Entities;
@@ -41,7 +42,11 @@ namespace Runtime.ZoneGraphAgents
                 AddComponent(entity, new ZoneGraphShortPath { NextLaneHandle = ZoneGraphLaneHandle.Default });
                 AddComponent<FMassZoneGraphPathRequestFragment>(entity);
                 AddComponent<MoveTarget>(entity);
-                AddComponent<ZoneGraphAgentRandom>(entity);
+                // Agents placed in a scene choose the same way in every run. Prefabs keep seed 0: whoever spawns them may set a seed,
+                // otherwise it comes from the entity index.
+                AddComponent(entity, authoring.gameObject.scene.IsValid()
+                    ? new ZoneGraphAgentRandom { Value = Unity.Mathematics.Random.CreateFromIndex((uint)PermanentId.Of(authoring)) }
+                    : default);
 
                 // Signals this agent can receive, present but disabled until raised.
                 AddComponent<CurrentLaneChangedSignal>(entity);

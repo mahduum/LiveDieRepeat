@@ -1,4 +1,4 @@
-﻿using System;
+using System;
 using System.Collections.Generic;
 using Data;
 using DataUtilities;
@@ -10,17 +10,16 @@ using UnityEngine;
  * ZONE GRAPH OVERVIEW (Unity ECS port of Unreal's ZoneGraph plugin)
  * ------------------------------------------------------------------
  * Authoring (edit time):
- *   ZoneShape (MonoBehaviour: ZoneSplineShape / ZoneDreamteckSplineShape / ZonePolygonShape) samples its curve into
- *   ZoneShapePoint lists and owns a lane profile (IZoneLaneProfile = list of ZoneLaneDesc: width + direction + tags).
- *   ZoneShapeAuthoringComponent bakes every sub shape into its own entity with:
- *     DynamicBuffer<ZoneShapePoint>, LaneProfileComponent (blob), RegisteredShapeComponent, HashGrid2dBoundsComponent.
- *   ZoneGraphDataAuthoring bakes one entity with ZoneGraphDataSource (holds the final storage blob).
+ *   ZoneShape (MonoBehaviour: ZoneSplineShape / ZoneDreamteckSplineShape / ZonePolygonShape) turns its curve into control points
+ *   and owns a lane profile (IZoneLaneProfile = list of ZoneLaneDesc: width + direction + tags).
+ *   ZoneShapeAuthoringComponent bakes every road into its own entity: ZoneRoad + DynamicBuffer<ZoneRoadPoint>.
+ *   ZoneGraphDataAuthoring bakes the build settings (optional).
  *
- * Baking (BakeWorld/*, baking systems):
- *   ZoneGraphBuildSystem iterates all shape entities and appends them to flat lists (ZoneShapeUtilities.AddShapeZoneData):
- *     every shape -> one ZoneData (zone), every non-None lane desc -> one ZoneLaneData (lane) with its own points.
- *   ZoneShapeUtilities.ConnectLanes then creates ZoneLaneLinkData between lanes (adjacent / incoming / outgoing ...)
- *   and everything is packed into a single ZoneGraphStorage blob stored on ZoneGraphDataSource.
+ * Building (editor and game, the same jobs):
+ *   ZoneGraphBuildSystem collects all loaded roads into a ZoneRoadSet and runs ZoneGraphBuilder whenever a road changes:
+ *     every road -> one ZoneData (zone), every non-None lane desc -> one ZoneLaneData (lane) with its own points (ZoneShapeUtilities),
+ *     then links between roads, then one ZoneGraphStorage blob, published in ZoneGraphDataSource.
+ *   Zones are sorted by road id, so the result does not depend on load order. Lanes keep their identity as LaneKey.
  *
  * Runtime:
  *   ZoneGraphQuery reads the storage blob (nearest lane, linked lanes, segment at distance...).
@@ -42,7 +41,10 @@ namespace Runtime.ZoneGraphData
         public int LanesBegin;//used for queries the range in which to look for the nearest lanes
         public int LanesEnd;
         public MinMaxAABB Bounds;//for spacial sorting in BVTree or Grid
-        //masktags
+        /*The road this zone was built from*/
+        public ulong RoadId;
+        /*Tags of the road, already included in the tags of its lanes*/
+        public ZoneGraphTagMask Tags;
     }
 
     /* One lane of a zone. Lane points are already ordered in the lane's travel direction (backward lanes are reversed
@@ -53,7 +55,7 @@ namespace Runtime.ZoneGraphData
         /*Range into ZoneGraphStorage.LanePoints / LaneTangentVectors / LaneUpVectors / LanePointProgressions (all parallel arrays)*/
         public int PointsBegin;
         public int PointsEnd;//blob pointer?
-        /*Range into ZoneGraphStorage.LaneLinks, filled by ZoneShapeUtilities.ConnectLanes*/
+        /*Range into ZoneGraphStorage.LaneLinks, filled by ZoneShapeUtilities (same road) and ZoneGraphBuilder (other roads)*/
         public int LinksBegin;
         public int LinksEnd;
         /*Index of the owning ZoneData in ZoneGraphStorage.Zones*/
@@ -108,14 +110,6 @@ namespace Runtime.ZoneGraphData
         public ZoneLaneLinkData LinkData;
     }
 
-    public struct ZoneShapeLaneInternalLinkComparer : IComparer<ZoneShapeLaneInternalLink>
-    {
-        public int Compare(ZoneShapeLaneInternalLink x, ZoneShapeLaneInternalLink y)
-        {
-            return x.LaneIndex.CompareTo(y.LaneIndex);
-        }
-    }
-
     /* Query result form of ZoneLaneLinkData: same link but with a full lane handle (lane index + storage handle). */
     public struct ZoneGraphLinkedLane
     {
@@ -129,12 +123,9 @@ namespace Runtime.ZoneGraphData
         }
     }
     
-    /*Sampled point of a shape curve (world space). Baked as a dynamic buffer on every shape entity and used as the
-     source for lane points: lane point = Position + normalize(Right) * laneOffset. Tangent is not required to be normalized;
-     zero Tangent, Up or Right means unknown, the builder derives them.
-     Consider using it not only as a baking type*/
-    //[BakingType]
-    public struct ZoneShapePoint : IBufferElementData
+    /*Sampled point of a road's centre line (world space), only used while building: lane point = Position + Right * laneOffset.
+     Zero Tangent, Up or Right means unknown, the builder derives them.*/
+    public struct ZoneShapePoint
     {
         public float3 Position;
         public float3 Tangent;
