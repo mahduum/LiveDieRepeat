@@ -1,0 +1,603 @@
+{
+ "comment": "Unity axes and metres. Lane order: right edge to left edge. direction 1 = forward, 2 = backward. tags 1 = car, 2 = pedestrian. A knot tangent is the offset of its outgoing Bezier control point; the incoming one is its opposite.",
+ "profiles": [
+  {
+   "name": "Street",
+   "lanes": [
+    {
+     "width": 2,
+     "direction": 1,
+     "tags": 2
+    },
+    {
+     "width": 3.5,
+     "direction": 1,
+     "tags": 1
+    },
+    {
+     "width": 3.5,
+     "direction": 2,
+     "tags": 1
+    },
+    {
+     "width": 2,
+     "direction": 2,
+     "tags": 2
+    }
+   ]
+  },
+  {
+   "name": "CarTwoWay",
+   "lanes": [
+    {
+     "width": 3.5,
+     "direction": 1,
+     "tags": 1
+    },
+    {
+     "width": 3.5,
+     "direction": 2,
+     "tags": 1
+    }
+   ]
+  },
+  {
+   "name": "CarOneWay",
+   "lanes": [
+    {
+     "width": 3.5,
+     "direction": 1,
+     "tags": 1
+    }
+   ]
+  },
+  {
+   "name": "PedOneWay",
+   "lanes": [
+    {
+     "width": 2,
+     "direction": 1,
+     "tags": 2
+    }
+   ]
+  }
+ ],
+ "roads": [
+  {
+   "name": "Straight",
+   "profile": "Street",
+   "closed": false,
+   "polygon": false,
+   "paths": [
+    {
+     "knots": [
+      {
+       "position": {
+        "x": 0,
+        "y": 0,
+        "z": 0
+       },
+       "tangent": {
+        "x": 0.0,
+        "y": 0,
+        "z": 33.333333333333336
+       }
+      },
+      {
+       "position": {
+        "x": 0,
+        "y": 0,
+        "z": 100
+       },
+       "tangent": {
+        "x": 0.0,
+        "y": 0,
+        "z": 33.333333333333336
+       }
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "name": "Curved",
+   "profile": "Street",
+   "closed": false,
+   "polygon": false,
+   "paths": [
+    {
+     "knots": [
+      {
+       "position": {
+        "x": 0,
+        "y": 0,
+        "z": 100
+       },
+       "tangent": {
+        "x": 0.0,
+        "y": 0,
+        "z": 33.138
+       }
+      },
+      {
+       "position": {
+        "x": 60,
+        "y": 0,
+        "z": 160
+       },
+       "tangent": {
+        "x": 33.138,
+        "y": 0,
+        "z": 0.0
+       }
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "name": "Ring",
+   "profile": "CarTwoWay",
+   "closed": true,
+   "polygon": false,
+   "paths": [
+    {
+     "knots": [
+      {
+       "position": {
+        "x": -80,
+        "y": 0,
+        "z": 20
+       },
+       "tangent": {
+        "x": 16.569,
+        "y": 0,
+        "z": 0
+       }
+      },
+      {
+       "position": {
+        "x": -50,
+        "y": 0,
+        "z": 50
+       },
+       "tangent": {
+        "x": 0,
+        "y": 0,
+        "z": 16.569
+       }
+      },
+      {
+       "position": {
+        "x": -80,
+        "y": 0,
+        "z": 80
+       },
+       "tangent": {
+        "x": -16.569,
+        "y": 0,
+        "z": 0
+       }
+      },
+      {
+       "position": {
+        "x": -110,
+        "y": 0,
+        "z": 50
+       },
+       "tangent": {
+        "x": 0,
+        "y": 0,
+        "z": -16.569
+       }
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "name": "OneWay",
+   "profile": "CarOneWay",
+   "closed": false,
+   "polygon": false,
+   "paths": [
+    {
+     "knots": [
+      {
+       "position": {
+        "x": 40,
+        "y": 0,
+        "z": 0
+       },
+       "tangent": {
+        "x": 0.0,
+        "y": 0,
+        "z": 26.666666666666668
+       }
+      },
+      {
+       "position": {
+        "x": 40,
+        "y": 0,
+        "z": 80
+       },
+       "tangent": {
+        "x": 0.0,
+        "y": 0,
+        "z": 26.666666666666668
+       }
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "name": "Sloped",
+   "profile": "CarTwoWay",
+   "closed": false,
+   "polygon": false,
+   "paths": [
+    {
+     "knots": [
+      {
+       "position": {
+        "x": -20,
+        "y": 0,
+        "z": 0
+       },
+       "tangent": {
+        "x": 0,
+        "y": 2,
+        "z": 12
+       }
+      },
+      {
+       "position": {
+        "x": -20,
+        "y": 6,
+        "z": 30
+       },
+       "tangent": {
+        "x": 0,
+        "y": 2,
+        "z": 12
+       }
+      },
+      {
+       "position": {
+        "x": -35,
+        "y": 9,
+        "z": 60
+       },
+       "tangent": {
+        "x": -6,
+        "y": 1,
+        "z": 10
+       }
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "name": "PedestrianMeetsCar",
+   "profile": "PedOneWay",
+   "closed": false,
+   "polygon": false,
+   "paths": [
+    {
+     "knots": [
+      {
+       "position": {
+        "x": 1.75,
+        "y": 0,
+        "z": -30
+       },
+       "tangent": {
+        "x": 0.0,
+        "y": 0,
+        "z": 10.0
+       }
+      },
+      {
+       "position": {
+        "x": 1.75,
+        "y": 0,
+        "z": 0
+       },
+       "tangent": {
+        "x": 0.0,
+        "y": 0,
+        "z": 10.0
+       }
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "name": "ArmWest",
+   "profile": "CarTwoWay",
+   "closed": false,
+   "polygon": false,
+   "paths": [
+    {
+     "knots": [
+      {
+       "position": {
+        "x": 90,
+        "y": 0,
+        "z": 50
+       },
+       "tangent": {
+        "x": 16.666666666666668,
+        "y": 0,
+        "z": 0.0
+       }
+      },
+      {
+       "position": {
+        "x": 140,
+        "y": 0,
+        "z": 50
+       },
+       "tangent": {
+        "x": 16.666666666666668,
+        "y": 0,
+        "z": 0.0
+       }
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "name": "ArmEast",
+   "profile": "CarTwoWay",
+   "closed": false,
+   "polygon": false,
+   "paths": [
+    {
+     "knots": [
+      {
+       "position": {
+        "x": 160,
+        "y": 0,
+        "z": 50
+       },
+       "tangent": {
+        "x": 16.666666666666668,
+        "y": 0,
+        "z": 0.0
+       }
+      },
+      {
+       "position": {
+        "x": 210,
+        "y": 0,
+        "z": 50
+       },
+       "tangent": {
+        "x": 16.666666666666668,
+        "y": 0,
+        "z": 0.0
+       }
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "name": "ArmSouth",
+   "profile": "CarTwoWay",
+   "closed": false,
+   "polygon": false,
+   "paths": [
+    {
+     "knots": [
+      {
+       "position": {
+        "x": 150,
+        "y": 0,
+        "z": -10
+       },
+       "tangent": {
+        "x": 0.0,
+        "y": 0,
+        "z": 16.666666666666668
+       }
+      },
+      {
+       "position": {
+        "x": 150,
+        "y": 0,
+        "z": 40
+       },
+       "tangent": {
+        "x": 0.0,
+        "y": 0,
+        "z": 16.666666666666668
+       }
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "name": "Junction",
+   "profile": "CarOneWay",
+   "closed": false,
+   "polygon": true,
+   "paths": [
+    {
+     "knots": [
+      {
+       "position": {
+        "x": 140,
+        "y": 0,
+        "z": 48.25
+       },
+       "tangent": {
+        "x": 6.666666666666667,
+        "y": 0,
+        "z": 0.0
+       }
+      },
+      {
+       "position": {
+        "x": 160,
+        "y": 0,
+        "z": 48.25
+       },
+       "tangent": {
+        "x": 6.666666666666667,
+        "y": 0,
+        "z": 0.0
+       }
+      }
+     ]
+    },
+    {
+     "knots": [
+      {
+       "position": {
+        "x": 160,
+        "y": 0,
+        "z": 51.75
+       },
+       "tangent": {
+        "x": -6.666666666666667,
+        "y": 0,
+        "z": 0.0
+       }
+      },
+      {
+       "position": {
+        "x": 140,
+        "y": 0,
+        "z": 51.75
+       },
+       "tangent": {
+        "x": -6.666666666666667,
+        "y": 0,
+        "z": 0.0
+       }
+      }
+     ]
+    },
+    {
+     "knots": [
+      {
+       "position": {
+        "x": 140,
+        "y": 0,
+        "z": 48.25
+       },
+       "tangent": {
+        "x": 4.556475,
+        "y": 0,
+        "z": 0.0
+       }
+      },
+      {
+       "position": {
+        "x": 148.25,
+        "y": 0,
+        "z": 40
+       },
+       "tangent": {
+        "x": 0.0,
+        "y": 0,
+        "z": -4.556475
+       }
+      }
+     ]
+    },
+    {
+     "knots": [
+      {
+       "position": {
+        "x": 151.75,
+        "y": 0,
+        "z": 40
+       },
+       "tangent": {
+        "x": 0.0,
+        "y": 0,
+        "z": 4.556475
+       }
+      },
+      {
+       "position": {
+        "x": 160,
+        "y": 0,
+        "z": 48.25
+       },
+       "tangent": {
+        "x": 4.556475,
+        "y": 0,
+        "z": 0.0
+       }
+      }
+     ]
+    },
+    {
+     "knots": [
+      {
+       "position": {
+        "x": 151.75,
+        "y": 0,
+        "z": 40
+       },
+       "tangent": {
+        "x": 0.0,
+        "y": 0,
+        "z": 6.489525
+       }
+      },
+      {
+       "position": {
+        "x": 140,
+        "y": 0,
+        "z": 51.75
+       },
+       "tangent": {
+        "x": -6.489525,
+        "y": 0,
+        "z": 0.0
+       }
+      }
+     ]
+    },
+    {
+     "knots": [
+      {
+       "position": {
+        "x": 160,
+        "y": 0,
+        "z": 51.75
+       },
+       "tangent": {
+        "x": -6.489525,
+        "y": 0,
+        "z": 0.0
+       }
+      },
+      {
+       "position": {
+        "x": 148.25,
+        "y": 0,
+        "z": 40
+       },
+       "tangent": {
+        "x": 0.0,
+        "y": 0,
+        "z": -6.489525
+       }
+      }
+     ]
+    }
+   ]
+  }
+ ]
+}

@@ -6,12 +6,6 @@ using UnityEngine;
 
 namespace Runtime
 {
-    public enum ZoneShapeType
-    {
-        Spline,
-        Polygon
-    }
-    
     //todo this may register itself to baking
     //system together with zonegraph data
     //use shared component filter to filter by scenes

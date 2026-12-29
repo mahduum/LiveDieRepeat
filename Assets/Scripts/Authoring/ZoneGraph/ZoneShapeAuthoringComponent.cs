@@ -6,7 +6,6 @@ using Unity.Collections;
 using Unity.Entities;
 using Unity.Mathematics;
 using UnityEngine;
-using Utilities;
 
 namespace Authoring
 {
@@ -121,49 +120,6 @@ namespace Authoring
         }
     }
 
-    /* Polygon shapes only: [Begin, End) range of one path inside the entity's ZoneShapePoint buffer. */
-    public struct ZoneShapePathRange : IBufferElementData
-    {
-        public int Begin;
-        public int End;
-    }
-    /* Marks a baked sub shape entity and stores its type. Enableable so it can later mean "registered in the hash grid"
-       (the Unreal builder registers shapes in a grid before building); currently always enabled. */
-    public struct RegisteredShapeComponent : IComponentData, IEnableableComponent//todo enableable??
-    {
-        public ZoneShapeType ShapeType;
-    }
-
-    /* World bounds of the sub shape curve (without lane width), meant for hash grid registration. */
-    public struct HashGrid2dBoundsComponent : IComponentData
-    {
-        public MinMaxAABB Bounds;
-    }
-
-    /* Grid cell the shape was registered to (needed to remove/move it in the grid). Not filled yet. */
-    public struct CellLocationComponent : IComponentData
-    {
-        public HierarchicalHashGrid2D<Entity>.CellLocation CellLocation;
-    }
-
-    /* Lane profile of the shape, shared (de-duplicated by the baker blob store) between shapes with identical profiles. */
-    public struct LaneProfileComponent : IComponentData
-    {
-        public BlobAssetReference<LaneProfileBlobAsset> LaneProfile;
-    }
-
-    /* Blob version of IZoneLaneProfile: lane descs ordered from the shape's right edge to its left edge. */
-    public struct LaneProfileBlobAsset
-    {
-        public float LanesTotalWidth;
-        public BlobArray<ZoneLaneDesc> LaneDescriptions;
-    }
-    
-    /* Placeholder for incremental rebuilds: list of sub shape entities that changed. Not used yet. */
-    public struct ZoneShapeChangesComponent : IBufferElementData
-    {
-        public Entity ChangedEntity;
-    }
     //make baking type with points and profile, it could be a dynamic buffer as we may edit the spline
     //and this buffer will be specific for this entity only!
     // [BakingType]

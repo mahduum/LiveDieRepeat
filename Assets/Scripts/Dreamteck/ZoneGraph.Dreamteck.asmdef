@@ -1,0 +1,22 @@
+{
+    "name": "ZoneGraph.Dreamteck",
+    "rootNamespace": "",
+    "references": [
+        "Unity.Mathematics",
+        "Unity.Mathematics.Extensions",
+        "Unity.Entities",
+        "Dreamteck.Splines",
+        "Dreamteck.Utilities",
+        "ZoneGraph.Runtime",
+        "ZoneGraph.Authoring"
+    ],
+    "includePlatforms": [],
+    "excludePlatforms": [],
+    "allowUnsafeCode": true,
+    "overrideReferences": false,
+    "precompiledReferences": [],
+    "autoReferenced": true,
+    "defineConstraints": [],
+    "versionDefines": [],
+    "noEngineReferences": false
+}

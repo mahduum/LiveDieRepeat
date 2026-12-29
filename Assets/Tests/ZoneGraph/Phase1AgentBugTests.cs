@@ -1,0 +1,288 @@
+using System.Diagnostics;
+using System.Threading;
+using Data;
+using NUnit.Framework;
+using Runtime.CoreSystems;
+using Runtime.ZoneGraphData;
+using Runtime.ZoneGraphNavigationData;
+using Runtime.ZoneGraphNavigationSystems;
+using Unity.Collections;
+using Unity.Collections.LowLevel.Unsafe;
+using Unity.Core;
+using Unity.Entities;
+using Unity.Jobs;
+using Unity.Mathematics;
+using Unity.Transforms;
+using ZoneGraphTestSupport;
+
+namespace ZoneGraphTests
+{
+    /* Failing tests for the agent bugs that phase 1 fixes, and passing ones for how agents move today. */
+    public class Phase1AgentBugTests
+    {
+        private const float DeltaTime = 0.1f, Speed = 7f;
+        private static readonly ZoneLaneDesc[] OneLane = { ZoneGraphTestBuilder.Lane(3f, ZoneLaneDirection.Forward) };
+
+        private World _world;
+        private Entity _graph, _agent;
+        private BlobAssetReference<ZoneGraphStorage> _blob;
+        private double _time;
+
+        [SetUp]
+        public void SetUp()
+        {
+            _world = new World("ZoneGraph agent test");
+            _time = 0;
+        }
+
+        [TearDown]
+        public void TearDown()
+        {
+            _world.EntityManager.CompleteAllTrackedJobs();
+            _world.Dispose();
+            if (_blob.IsCreated) _blob.Dispose();
+        }
+
+        [Test]
+        public void Agent_SnapsToLaneAndDrives()
+        {
+            Spawn(new float3(0, 0, 0), new float3(0, 0, 0), new float3(0, 0, 50));
+            Run(20);
+            Assert.AreEqual(Speed * DeltaTime * 20, Position().z, 0.1f);
+        }
+
+        [Test, Category("Phase1Bug")]
+        public void Agent_StartsItsPathWhereItStands()
+        {
+            Spawn(new float3(2, 0, 10), new float3(0, 0, 0), new float3(0, 0, 50));
+            Run(1);
+            Assert.That(math.distance(Position(), new float3(2, 0, 10)), Is.LessThanOrEqualTo(Speed * DeltaTime * 1.5f),
+                "the agent jumped onto the lane");
+
+            for (int i = 0; i < 20; i++)
+            {
+                var before = Position();
+                Run(1);
+                Assert.That(math.distance(Position(), before), Is.LessThanOrEqualTo(Speed * DeltaTime * 1.5f), "the agent jumped later");
+            }
+            Assert.AreEqual(0f, Position().x, 0.1f, "the agent never reached the lane");
+            Assert.That(Position().z, Is.GreaterThan(15f), "the agent does not drive");
+        }
+
+        [Test, Category("Phase1Bug")]
+        public void Agent_KeepsSpeedAcrossLanes()
+        {
+            // 40 lanes of 5 m: a lane end every 7.1 frames
+            var corners = new float3[41];
+            for (int i = 0; i < corners.Length; i++) corners[i] = new float3(0, 0, 5 * i);
+            Spawn(new float3(0, 0, 0), corners);
+            const int frames = 200;
+            Run(frames);
+            Assert.AreEqual(Speed * DeltaTime * frames, Position().z, 0.5f, "distance driven");
+        }
+
+        /* One curved lane: its short paths hold three points each, so there are many paths but no lane change. */
+        [Test, Category("Phase1Bug")]
+        public void Agent_KeepsSpeedInCurves()
+        {
+            var points = new ZoneShapePoint[181];
+            for (int i = 0; i < points.Length; i++)
+            {
+                math.sincos(math.radians(i * 0.5f), out float sin, out float cos);
+                var tangent = new float3(sin, 0, cos);
+                points[i] = new ZoneShapePoint { Position = new float3(60 - 60 * cos, 0, 60 * sin), Tangent = tangent, Up = math.up(), Right = math.cross(math.up(), tangent) };
+            }
+            Spawn(1, default, float3.zero, (OneLane, points));
+            const int frames = 100;
+            Run(frames);
+            Assert.AreEqual(Speed * DeltaTime * frames, _world.EntityManager.GetComponentData<ZoneGraphLaneLocationFragment>(_agent).DistanceAlongLane, 0.5f);
+        }
+
+        [Test]
+        public void Agent_SnapsOnlyToLanesOfItsFilter()
+        {
+            var filter = new ZoneGraphTagFilter { AnyTags = new ZoneGraphTagMask(2u) };
+            Spawn(1, filter, float3.zero, (Tagged(1u), Road(new float3(0, 0, 0), new float3(0, 0, 50))), (Tagged(2u), Road(new float3(3, 0, 0), new float3(3, 0, 50))));
+            Run(1);
+            Assert.AreEqual(1, _world.EntityManager.GetComponentData<ZoneGraphLaneLocationFragment>(_agent).LaneHandle.Index);
+        }
+
+        /* A lane for everybody that splits into a car lane and a pedestrian lane. */
+        [Test, Category("Phase1Bug")]
+        public void Agents_ChooseNextLaneByTheirFilter()
+        {
+            var filter = new ZoneGraphTagFilter { AnyTags = new ZoneGraphTagMask(1u) };
+            Spawn(16, filter, float3.zero, (Tagged(3u), Road(new float3(0, 0, 0), new float3(0, 0, 10))),
+                (Tagged(1u), Road(new float3(0, 0, 10), new float3(0, 0, 60))), (Tagged(2u), Road(new float3(0, 0, 10), new float3(40, 0, 40))));
+            Run(30);
+            using var query = _world.EntityManager.CreateEntityQuery(typeof(ZoneGraphLaneLocationFragment));
+            using var locations = query.ToComponentDataArray<ZoneGraphLaneLocationFragment>(Allocator.Temp);
+            int onCarLane = 0, onForbiddenLane = 0;
+            foreach (var location in locations)
+            {
+                if (location.LaneHandle.Index == 1) onCarLane++;
+                if (location.LaneHandle.Index == 2) onForbiddenLane++;
+            }
+            Assert.AreEqual(0, onForbiddenLane, "agents on a lane outside their filter");
+            Assert.AreEqual(16, onCarLane);
+        }
+
+        [Test, Category("Phase1Bug")]
+        public void ShortPath_CanBeLongerThan327Metres()
+        {
+            var path = PathOnLane(500f, out _);
+            Assert.AreEqual(500f, path.Points[path.NumPoints - 1].Distance.Get(), 0.1f);
+        }
+
+        [Test]
+        public void CachedLane_WorksBeyond327Metres([Values(250f, 450f)] float distance)
+        {
+            PathOnLane(500f, out var cache);
+            GraphBaselineTests.AssertPoint(new float3(0, 0, distance), cache.GetPointAtDistance(distance), 0.05f);
+        }
+
+        [Test, Category("Phase1Bug")]
+        public void CachedLane_KeepsPointPositions()
+        {
+            // the corner lies at 10.04 m, which 10 cm steps round to 10.0
+            BuildGraph((OneLane, Road(new float3(0, 0, 0), new float3(0, 0, 10.04f), new float3(10, 0, 10.04f))));
+            var cache = new ZoneGraphCachedLaneFragment();
+            cache.CacheLaneData(ref _blob.Value, new ZoneGraphLaneHandle(0, _blob.Value.DataHandle), 0f, 20.04f, 0f);
+            float3 corner = _blob.Value.LanePoints[1];
+            GraphBaselineTests.AssertPoint(corner, cache.GetPointAtDistance(_blob.Value.LanePointProgressions[1]), 0.005f);
+        }
+
+        [Test, Category("Phase1Bug")]
+        public void ClearingSignals_DoesNotWaitForJobs()
+        {
+            var entity = _world.EntityManager.CreateEntity(typeof(CurrentLaneChangedSignal), typeof(FollowPointPathDoneSignal));
+            var slow = _world.GetOrCreateSystem<SlowSignalWriterSystem>();
+            var clear = _world.GetOrCreateSystem<SignalClearSystem>();
+            slow.Update(_world.Unmanaged);
+            var watch = Stopwatch.StartNew();
+            clear.Update(_world.Unmanaged);
+            Assert.That(watch.ElapsedMilliseconds, Is.LessThan(SlowSignalWriterSystem.JobMilliseconds / 2), "main thread waited for a job");
+            _world.EntityManager.CompleteAllTrackedJobs();
+            Assert.IsFalse(_world.EntityManager.IsComponentEnabled<CurrentLaneChangedSignal>(entity), "lane signal not cleared");
+            Assert.IsFalse(_world.EntityManager.IsComponentEnabled<FollowPointPathDoneSignal>(entity), "path signal not cleared");
+        }
+
+        [Test, Category("Phase1Bug")]
+        public void Agent_DrivesOnAfterGraphWasMissingForOneFrame([Values] bool singletonDisappears)
+        {
+            Spawn(new float3(0, 0, 0), new float3(0, 0, 0), new float3(0, 0, 5), new float3(0, 0, 50));
+            var entities = _world.EntityManager;
+            for (int i = 0; i < 20 && !entities.IsComponentEnabled<FollowPointPathDoneSignal>(_agent); i++) Run(1);
+            Assert.IsTrue(entities.IsComponentEnabled<FollowPointPathDoneSignal>(_agent), "test setup: no signal was raised");
+
+            if (singletonDisappears) entities.DestroyEntity(_graph); // as when its subscene unloads
+            else entities.SetComponentData(_graph, new ZoneGraphDataSource());
+            Run(1);
+            if (singletonDisappears) _graph = entities.CreateEntity(typeof(ZoneGraphDataSource));
+            entities.SetComponentData(_graph, new ZoneGraphDataSource { Storage = _blob });
+            float before = Position().z;
+            Run(10);
+            Assert.That(Position().z - before, Is.GreaterThan(1f), "the agent is stuck");
+        }
+
+        private static ZoneLaneDesc[] Tagged(uint tags) => new[] { ZoneGraphTestBuilder.Lane(3f, ZoneLaneDirection.Forward, tags) };
+        private static ZoneShapePoint[] Road(params float3[] corners) => ZoneGraphTestBuilder.Polyline(0f, corners);
+
+        private void BuildGraph(params (ZoneLaneDesc[] profile, ZoneShapePoint[] points)[] roads)
+        {
+            using var builder = new ZoneGraphTestBuilder();
+            foreach (var (profile, points) in roads) builder.AddRoad(profile, points);
+            _blob = builder.Build();
+        }
+
+        private ZoneGraphShortPath PathOnLane(float length, out ZoneGraphCachedLaneFragment cache)
+        {
+            BuildGraph((OneLane, Road(new float3(0, 0, 0), new float3(0, 0, length))));
+            cache = new ZoneGraphCachedLaneFragment();
+            cache.CacheLaneData(ref _blob.Value, new ZoneGraphLaneHandle(0, _blob.Value.DataHandle), 0f, length, 0f);
+            var path = new ZoneGraphShortPath();
+            Assert.IsTrue(path.RequestPath(cache, new ZoneGraphShortPathRequest { TargetDistance = length }, 0f, 0.5f));
+            return path;
+        }
+
+        /* One road per pair of neighbouring corners and one agent. */
+        private void Spawn(float3 position, params float3[] corners)
+        {
+            var roads = new (ZoneLaneDesc[], ZoneShapePoint[])[corners.Length - 1];
+            for (int i = 0; i < roads.Length; i++) roads[i] = (OneLane, Road(corners[i], corners[i + 1]));
+            Spawn(1, default, position, roads);
+        }
+
+        /* Agents with the components of ZoneGraphAgentAuthoring and the systems that move them. */
+        private void Spawn(int agentCount, ZoneGraphTagFilter filter, float3 position, params (ZoneLaneDesc[], ZoneShapePoint[])[] roads)
+        {
+            BuildGraph(roads);
+            var entities = _world.EntityManager;
+            _graph = entities.CreateEntity(typeof(ZoneGraphDataSource));
+            entities.SetComponentData(_graph, new ZoneGraphDataSource { Storage = _blob });
+            _agent = entities.CreateEntity(typeof(LocalTransform), typeof(ZoneGraphAgentSettings), typeof(ZoneGraphLaneLocationFragment),
+                typeof(ZoneGraphCachedLaneFragment), typeof(ZoneGraphShortPath), typeof(FMassZoneGraphPathRequestFragment), typeof(MoveTarget),
+                typeof(ZoneGraphAgentRandom), typeof(CurrentLaneChangedSignal), typeof(FollowPointPathDoneSignal));
+            entities.SetComponentData(_agent, LocalTransform.FromPosition(position));
+            entities.SetComponentData(_agent, new ZoneGraphAgentSettings { Speed = Speed, QueryRadius = 5f, CacheInflateDistance = 2f, AgentRadius = 0.5f, LaneFilter = filter });
+            entities.SetComponentData(_agent, new ZoneGraphLaneLocationFragment { LaneHandle = ZoneGraphLaneHandle.Default });
+            entities.SetComponentData(_agent, new ZoneGraphCachedLaneFragment { LaneHandle = ZoneGraphLaneHandle.Default });
+            entities.SetComponentData(_agent, new ZoneGraphShortPath { NextLaneHandle = ZoneGraphLaneHandle.Default });
+            entities.SetComponentEnabled<CurrentLaneChangedSignal>(_agent, false);
+            entities.SetComponentEnabled<FollowPointPathDoneSignal>(_agent, false);
+            for (int i = 1; i < agentCount; i++) entities.Instantiate(_agent);
+
+            var simulation = _world.GetOrCreateSystemManaged<SimulationSystemGroup>();
+            var receivers = _world.GetOrCreateSystemManaged<SignalReceiverSystemGroup>();
+            receivers.AddSystemToUpdateList(_world.GetOrCreateSystem<ZoneGraphLaneNavigationSystem>());
+            simulation.AddSystemToUpdateList(receivers);
+            simulation.AddSystemToUpdateList(_world.GetOrCreateSystem<SignalClearSystem>());
+            simulation.AddSystemToUpdateList(_world.GetOrCreateSystem<ZoneGraphPathFollowSystem>());
+            simulation.AddSystemToUpdateList(_world.GetOrCreateSystem<ZoneGraphAgentMoveSystem>());
+            simulation.SortSystems();
+        }
+
+        private void Run(int frames)
+        {
+            for (int i = 0; i < frames; i++)
+            {
+                _time += DeltaTime;
+                _world.SetTime(new TimeData(_time, DeltaTime));
+                _world.GetExistingSystemManaged<SimulationSystemGroup>().Update();
+            }
+            _world.EntityManager.CompleteAllTrackedJobs();
+        }
+
+        private float3 Position() => _world.EntityManager.GetComponentData<LocalTransform>(_agent).Position;
+    }
+
+    [DisableAutoCreation]
+    internal partial struct SlowSignalWriterSystem : ISystem
+    {
+        public const int JobMilliseconds = 400;
+
+        private struct SlowJob : IJob
+        {
+            [NativeDisableContainerSafetyRestriction] public ComponentLookup<CurrentLaneChangedSignal> LaneChanged;
+            [NativeDisableContainerSafetyRestriction] public ComponentLookup<FollowPointPathDoneSignal> PathDone;
+            public void Execute() => Thread.Sleep(JobMilliseconds);
+        }
+
+        private ComponentLookup<CurrentLaneChangedSignal> _laneChanged;
+        private ComponentLookup<FollowPointPathDoneSignal> _pathDone;
+
+        public void OnCreate(ref SystemState state)
+        {
+            _laneChanged = state.GetComponentLookup<CurrentLaneChangedSignal>();
+            _pathDone = state.GetComponentLookup<FollowPointPathDoneSignal>();
+        }
+
+        public void OnUpdate(ref SystemState state)
+        {
+            _laneChanged.Update(ref state);
+            _pathDone.Update(ref state);
+            state.Dependency = new SlowJob { LaneChanged = _laneChanged, PathDone = _pathDone }.Schedule(state.Dependency);
+            JobHandle.ScheduleBatchedJobs();
+        }
+    }
+}
