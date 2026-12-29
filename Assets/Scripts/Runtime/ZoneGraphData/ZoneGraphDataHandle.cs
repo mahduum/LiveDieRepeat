@@ -2,9 +2,8 @@ using System;
 
 namespace Runtime.ZoneGraphData
 {
-    /* Identifies one ZoneGraphStorage (Unreal supports one storage per streamed level). Generation 0 means invalid.
-       ZoneGraphBuildSystem builds a single storage (index 0) and raises the
-       generation with every build. */
+    /* Identifies one build of one region of a ZoneGraph (Unreal: one storage per streamed level). Index is the place in ZoneGraph.Regions, Generation the
+       number of the build. All regions share one counter, so when a place is used again, old handles do not match. Generation 0 means invalid. */
     public struct ZoneGraphDataHandle : IEquatable<ZoneGraphDataHandle>
     {
         public static readonly uint InvalidGeneration = 0;

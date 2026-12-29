@@ -8,43 +8,40 @@ using Unity.Mathematics;
 
 namespace Runtime.ZoneGraphData
 {
-    /* Builds a ZoneGraphStorage blob from roads. The only builder: used by the editor, at load and by tests. */
+    /* Builds a whole graph as one storage: for the preview, tools and tests. The game and the editor world build by regions with
+       ZoneGraphRegionBuilder, from the same parts. */
     public static class ZoneGraphBuilder
     {
-        /* Schedules the build. All lists may still be filled by `dependency`: `roads` must be prepared (ZoneRoadSet.Prepare), `geometry`
-           has one element per road, and those listed in `roadsToBuild` are built, the others must be there already. Without `isNeeded`
-           no blob is made. Fewer, larger batches occupy fewer workers. The caller owns `geometry` and the blob in `output`. */
-        public static JobHandle Schedule(in ZoneRoadSet roads, in ZoneGraphBuildSettings settings, ZoneGraphDataHandle handle,
-            NativeList<int> roadsToBuild, NativeList<RoadGeometry> geometry, NativeReference<bool> isNeeded,
-            NativeReference<BlobAssetReference<ZoneGraphStorage>> output, AllocatorManager.AllocatorHandle geometryAllocator,
-            int batchSize = 8, JobHandle dependency = default)
-        {
-            var build = new BuildRoadJob
-            {
-                Roads = roads.Roads.AsDeferredJobArray(), Points = roads.Points.AsDeferredJobArray(), Lanes = roads.Lanes.AsDeferredJobArray(),
-                Entries = roads.Entries.AsDeferredJobArray(),
-                Settings = settings, Allocator = geometryAllocator, RoadsToBuild = roadsToBuild.AsDeferredJobArray(), Output = geometry.AsDeferredJobArray(),
-            }.Schedule(roadsToBuild, batchSize, dependency);
-            return new AssembleGraphJob { Roads = geometry.AsDeferredJobArray(), Settings = settings, Handle = handle, IsNeeded = isNeeded, Output = output }.Schedule(build);
-        }
-
-        /* Builds at once and returns a blob owned by the caller. */
+        /* Builds at once and returns a blob owned by the caller. `roads` must be prepared (ZoneRoadSet.Prepare). */
         public static BlobAssetReference<ZoneGraphStorage> Build(in ZoneRoadSet roads, in ZoneGraphBuildSettings settings, ZoneGraphDataHandle handle)
         {
             var geometry = new NativeList<RoadGeometry>(Allocator.TempJob);
             geometry.Resize(roads.Roads.Length, NativeArrayOptions.ClearMemory);
             var all = new NativeList<int>(roads.Roads.Length, Allocator.TempJob);
             for (int i = 0; i < roads.Roads.Length; i++) all.Add(i);
-            var isNeeded = new NativeReference<bool>(true, Allocator.TempJob);
+            BuildRoadJob.Schedule(roads, settings, all, geometry, Allocator.TempJob, 8, default).Complete();
             var output = new NativeReference<BlobAssetReference<ZoneGraphStorage>>(Allocator.TempJob);
-            Schedule(roads, settings, handle, all, geometry, isNeeded, output, Allocator.TempJob).Complete();
+            new AssembleJob { Roads = geometry.AsArray(), Settings = settings, Handle = handle, Output = output }.Run();
             var result = output.Value;
-            new DisposeGeometryJob { Roads = geometry.AsArray() }.Run();
             geometry.Dispose();
             all.Dispose();
-            isNeeded.Dispose();
             output.Dispose();
             return result;
+        }
+
+        [BurstCompile]
+        private struct AssembleJob : IJob
+        {
+            public NativeArray<RoadGeometry> Roads;
+            public ZoneGraphBuildSettings Settings;
+            public ZoneGraphDataHandle Handle;
+            [WriteOnly] public NativeReference<BlobAssetReference<ZoneGraphStorage>> Output;
+
+            public void Execute()
+            {
+                Output.Value = ZoneGraphAssembler.Assemble(Roads, Settings, Handle);
+                for (int i = 0; i < Roads.Length; i++) Roads[i].Dispose();
+            }
         }
     }
 
@@ -61,6 +58,16 @@ namespace Runtime.ZoneGraphData
         [ReadOnly] public NativeArray<int> RoadsToBuild;
         [WriteOnly, NativeDisableParallelForRestriction] public NativeArray<RoadGeometry> Output;
 
+        /* The lists may still be filled by `dependency`: `geometry` gets one element per road, and those listed in `roadsToBuild` are built.
+           Fewer, larger batches occupy fewer workers. The caller owns the geometry. */
+        public static JobHandle Schedule(in ZoneRoadSet roads, in ZoneGraphBuildSettings settings, NativeList<int> roadsToBuild, NativeList<RoadGeometry> geometry,
+            AllocatorManager.AllocatorHandle allocator, int batchSize, JobHandle dependency) => new BuildRoadJob
+        {
+            Roads = roads.Roads.AsDeferredJobArray(), Points = roads.Points.AsDeferredJobArray(), Lanes = roads.Lanes.AsDeferredJobArray(),
+            Entries = roads.Entries.AsDeferredJobArray(),
+            Settings = settings, Allocator = allocator, RoadsToBuild = roadsToBuild.AsDeferredJobArray(), Output = geometry.AsDeferredJobArray(),
+        }.Schedule(roadsToBuild, batchSize, dependency);
+
         public void Execute(int job)
         {
             int index = RoadsToBuild[job];
@@ -72,33 +79,14 @@ namespace Runtime.ZoneGraphData
         }
     }
 
-    [BurstCompile]
-    public struct DisposeGeometryJob : IJob
-    {
-        public NativeArray<RoadGeometry> Roads;
-
-        public void Execute()
-        {
-            for (int i = 0; i < Roads.Length; i++) Roads[i].Dispose();
-        }
-    }
-
     /* Puts the roads behind each other, links lanes of different roads and writes the blob. Links of a lane, in this order: those within
        the road, then lanes ending at its start (Incoming), then lanes starting at its end (Outgoing), both by lane index. */
-    [BurstCompile]
-    public struct AssembleGraphJob : IJob
+    internal static class ZoneGraphAssembler
     {
-        [ReadOnly] public NativeArray<RoadGeometry> Roads;
-        public ZoneGraphBuildSettings Settings;
-        public ZoneGraphDataHandle Handle;
-        [ReadOnly] public NativeReference<bool> IsNeeded;
-        [WriteOnly] public NativeReference<BlobAssetReference<ZoneGraphStorage>> Output;
-
-        public void Execute()
+        public static BlobAssetReference<ZoneGraphStorage> Assemble(in NativeArray<RoadGeometry> roads, in ZoneGraphBuildSettings settings, ZoneGraphDataHandle handle)
         {
-            if (!IsNeeded.Value) return;
             int zoneCount = 0, laneCount = 0, pointCount = 0, boundaryCount = 0, innerLinkCount = 0;
-            foreach (var road in Roads)
+            foreach (var road in roads)
             {
                 if (!road.HasZone) continue;
                 zoneCount++;
@@ -122,14 +110,13 @@ namespace Runtime.ZoneGraphData
             var progressions = builder.Allocate(ref storage.LanePointProgressions, pointCount);
             var boundary = builder.Allocate(ref storage.BoundaryPoints, boundaryCount);
             storage.Bounds = MinMaxAABB.Empty;
-            storage.DataHandle = Handle;
-            storage.LaneConnectionMask = Settings.LaneConnectionMask;
+            storage.DataHandle = handle;
+            storage.LaneConnectionMask = settings.LaneConnectionMask;
 
             var ends = new LaneEndGrid(laneCount);
-            var isHandDrawn = new NativeArray<bool>(zoneCount, Allocator.Temp);
             var zoneBounds = new NativeArray<MinMaxAABB>(zoneCount, Allocator.Temp);
             int zoneIndex = 0, laneBegin = 0, pointBegin = 0, boundaryBegin = 0;
-            foreach (var road in Roads)
+            foreach (var road in roads)
             {
                 if (!road.HasZone) continue;
                 for (int i = 0; i < road.Lanes.Length; i++)
@@ -157,17 +144,18 @@ namespace Runtime.ZoneGraphData
                 zone.BoundaryPointsEnd = boundaryBegin += road.Boundary.Length;
                 pointBegin += road.Points.Length;
                 zoneBounds[zoneIndex] = zone.Bounds;
-                isHandDrawn[zoneIndex] = road.Type == ZoneShapeType.Polygon;
+                zone.IsHandDrawn = road.Type == ZoneShapeType.Polygon;
                 zones[zoneIndex++] = zone;
                 storage.Bounds.Encapsulate(zone.Bounds);
             }
 
-            ZoneTreeBuilder.Build(zoneBounds, ref tree);
+            var nodes = ZoneTreeBuilder.Build(zoneBounds);
+            for (int i = 0; i < nodes.Length; i++) tree[i] = nodes[i];
 
             var links = new NativeList<ZoneLaneLinkData>(innerLinkCount + laneCount * 2, Allocator.Temp);
             var found = new NativeList<int>(8, Allocator.Temp);
             int source = 0;
-            foreach (var road in Roads)
+            foreach (var road in roads)
             {
                 if (!road.HasZone) continue;
                 int roadBegin = source;
@@ -186,14 +174,14 @@ namespace Runtime.ZoneGraphData
                     {
                         // our start touches their end, our end touches their start
                         float3 position = points[end == 0 ? lane.PointsBegin : lane.PointsEnd - 1];
-                        ends.Find(position, math.max(Settings.ConnectionTolerance, ZoneGraphBuildSettings.HandDrawnTolerance), end == 0, found);
+                        ends.Find(position, math.max(settings.ConnectionTolerance, ZoneGraphBuildSettings.HandDrawnTolerance), end == 0, found);
                         foreach (int other in found)
                         {
-                            float tolerance = isHandDrawn[lane.ZoneIndex] || isHandDrawn[lanes[other].ZoneIndex]
-                                ? ZoneGraphBuildSettings.HandDrawnTolerance : Settings.ConnectionTolerance;
+                            float tolerance = zones[lane.ZoneIndex].IsHandDrawn || zones[lanes[other].ZoneIndex].IsHandDrawn
+                                ? ZoneGraphBuildSettings.HandDrawnTolerance : settings.ConnectionTolerance;
                             float3 otherPosition = points[end == 0 ? lanes[other].PointsEnd - 1 : lanes[other].PointsBegin];
                             if (lanes[other].ZoneIndex == lane.ZoneIndex || !(math.distance(position, otherPosition) < tolerance)
-                                || !ZoneShapeUtilities.AreLaneTagsCompatible(ownTags[source], ownTags[other], Settings.LaneConnectionMask)) continue;
+                                || !ZoneShapeUtilities.AreLaneTagsCompatible(ownTags[source], ownTags[other], settings.LaneConnectionMask)) continue;
                             links.Add(new ZoneLaneLinkData
                             {
                                 DestinationLaneIndex = other,
@@ -207,8 +195,9 @@ namespace Runtime.ZoneGraphData
 
             var blobLinks = builder.Allocate(ref storage.LaneLinks, links.Length);
             for (int i = 0; i < links.Length; i++) blobLinks[i] = links[i];
-            Output.Value = builder.CreateBlobAssetReference<ZoneGraphStorage>(Allocator.Persistent);
+            var result = builder.CreateBlobAssetReference<ZoneGraphStorage>(Allocator.Persistent);
             builder.Dispose();
+            return result;
         }
 
         private static unsafe void CopyTo<T>(in UnsafeList<T> source, ref BlobBuilderArray<T> target, int begin) where T : unmanaged

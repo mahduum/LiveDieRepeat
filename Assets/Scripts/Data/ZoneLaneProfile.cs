@@ -77,8 +77,14 @@ namespace Data
 
         private void OnValidate()
         {
+            ulong id = _id;
+            int nextLaneId = _nextLaneId;
             AssignLaneIds();
             UpdateId();
+#if UNITY_EDITOR
+            // the player reads what is stored in the file
+            if (_id != id || _nextLaneId != nextLaneId) UnityEditor.EditorUtility.SetDirty(this);
+#endif
             OnLaneProfileUpdated?.Invoke();
         }
 

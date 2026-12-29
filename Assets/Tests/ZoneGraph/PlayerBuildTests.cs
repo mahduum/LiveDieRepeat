@@ -10,6 +10,30 @@ namespace ZoneGraphTests
 {
     public class PlayerBuildTests
     {
+        /* The player only knows what is in the file. A duplicated asset has the id of the original there. */
+        [Test]
+        public void LaneProfiles_HaveTheirOwnIdInTheFile()
+        {
+            const string first = "Assets/ZoneGraphTestProfileA.asset", second = "Assets/ZoneGraphTestProfileB.asset";
+            try
+            {
+                var profile = UnityEngine.ScriptableObject.CreateInstance<Data.ZoneLaneProfile>();
+                profile._lanes = new Data.ZoneLaneDesc[1];
+                AssetDatabase.CreateAsset(profile, first);
+                ZoneGraphEditor.ZoneLaneProfileBuildStep.StoreIds();
+                AssetDatabase.CopyAsset(first, second);
+                ZoneGraphEditor.ZoneLaneProfileBuildStep.StoreIds();
+                var ids = new[] { first, second }.Select(path => File.ReadAllLines(path).Single(line => line.StartsWith("  _id: "))).ToArray();
+                Assert.AreNotEqual("  _id: 0", ids[0]);
+                Assert.AreNotEqual(ids[0], ids[1]);
+            }
+            finally
+            {
+                AssetDatabase.DeleteAsset(first);
+                AssetDatabase.DeleteAsset(second);
+            }
+        }
+
         /* Compiles all player scripts without building a player (about half a minute). */
         [Test, Category("Slow")]
         public void PlayerScripts_Compile()

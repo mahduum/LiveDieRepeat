@@ -10,6 +10,10 @@ namespace Runtime.ZoneGraphData
        so the result does not depend on the order of the roads. */
     public static class ZoneRoadSnapping
     {
+        /* Where an end goes depends on its best match, less than one snap distance away, and on what that one prefers, one more away.
+           In snap distances, and a little more because of rounding. */
+        internal const float Reach = 2.01f;
+
         private struct Connector
         {
             public float3 Position;

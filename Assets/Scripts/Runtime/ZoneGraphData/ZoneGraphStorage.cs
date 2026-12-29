@@ -4,7 +4,8 @@ using Unity.Mathematics;
 
 namespace Runtime.ZoneGraphData//note: move to zonedata.cs?
 {
-    /* The whole zone graph, built by ZoneGraphBuilder and published as a blob on ZoneGraphDataSource.
+    /* The lanes of one region of a ZoneGraph (or, in tools and tests, of a whole graph), built by ZoneGraphBuilder. Links to other regions are
+       in ZoneGraphBorder.
        Everything is flat: zones -> lanes -> points/links are referenced by [Begin, End) index ranges.
        LanePoints, LaneUpVectors, LaneTangentVectors and LanePointProgressions are parallel arrays (same length, same index). */
     public struct ZoneGraphStorage//todo make dynamic buffer version, then the storage can be entity with various component buffers
@@ -30,7 +31,7 @@ namespace Runtime.ZoneGraphData//note: move to zonedata.cs?
         public ZoneGraphDataHandle DataHandle;
         public ZoneGraphTagMask LaneConnectionMask;
 
-        /*Every handle must pass this test before its index is used: in another graph the index means another lane or none*/
+        /*For a graph that is a single storage. In the game use ZoneGraph.Contains*/
         public readonly bool Contains(ZoneGraphLaneHandle lane) => lane.IsValid() && lane.DataHandle == DataHandle;
     }
 

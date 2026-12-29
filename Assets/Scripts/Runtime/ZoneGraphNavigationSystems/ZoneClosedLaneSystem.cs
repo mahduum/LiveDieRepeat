@@ -27,10 +27,10 @@ namespace Runtime.ZoneGraphNavigationSystems
         public void OnUpdate(ref SystemState state)
         {
             var closed = SystemAPI.GetSingleton<ZoneClosedLanes>();
-            var storage = SystemAPI.GetSingleton<ZoneGraphDataSource>().Storage;
-            if (closed.Version == _version || !storage.IsCreated) return;
+            var graph = SystemAPI.GetSingleton<ZoneGraphDataSource>().Graph;
+            if (closed.Version == _version || !graph.IsCreated) return;
             _version = closed.Version;
-            state.Dependency = new ChooseAgainJob { Storage = storage, Closed = closed.Keys.AsReadOnly() }.ScheduleParallel(state.Dependency);
+            state.Dependency = new ChooseAgainJob { Graph = graph, Closed = closed.Keys.AsReadOnly() }.ScheduleParallel(state.Dependency);
         }
 
         [BurstCompile]
@@ -38,14 +38,13 @@ namespace Runtime.ZoneGraphNavigationSystems
         [WithOptions(EntityQueryOptions.IncludeDisabledEntities)] // the change is not reported again when they are enabled
         private partial struct ChooseAgainJob : IJobEntity
         {
-            public BlobAssetReference<ZoneGraphStorage> Storage;
+            public ZoneGraph Graph;
             [ReadOnly] public NativeHashSet<LaneKey>.ReadOnly Closed;
 
             private void Execute(in ZoneGraphLaneLocationFragment location, ref ZoneGraphShortPath path, EnabledRefRW<FollowPointPathDoneSignal> pathDone)
             {
-                ref var graph = ref Storage.Value;
-                if (!graph.Contains(location.LaneHandle)) return;
-                if (graph.Contains(path.NextLaneHandle) && Closed.Contains(graph.LaneKeys[path.NextLaneHandle.Index]))
+                if (!Graph.Contains(location.LaneHandle)) return;
+                if (Graph.Contains(path.NextLaneHandle) && Closed.Contains(Graph.GetKey(path.NextLaneHandle)))
                 {
                     path.NextLaneHandle = ZoneGraphLaneHandle.Default;
                     path.NextExitLinkType = ZoneLaneLinkType.None;

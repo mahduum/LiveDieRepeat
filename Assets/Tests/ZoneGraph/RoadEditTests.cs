@@ -17,8 +17,13 @@ using Random = Unity.Mathematics.Random;
 namespace ZoneGraphTests
 {
     /* What the player does to roads: ZoneGraphRoads, snapping, generated junctions, closed lanes, saving. */
+    [TestFixture(128f)]
+    [TestFixture(15f)]
     public class RoadEditTests
     {
+        private readonly float _regionSize;
+        public RoadEditTests(float regionSize) => _regionSize = regionSize;
+
         private static readonly ZoneLaneDesc[] Street =
         {
             Lane(ZoneLaneDirection.Forward, 1), Lane(ZoneLaneDirection.Forward, 2), Lane(ZoneLaneDirection.Backward, 3), Lane(ZoneLaneDirection.Backward, 4),
@@ -34,7 +39,7 @@ namespace ZoneGraphTests
         }
 
         private AgentWorld _game;
-        private int _geometriesBefore;
+        private int _geometriesBefore, _blobsBefore;
         private EntityManager Entities => _game.Entities;
         private ref ZoneGraphStorage Graph => ref _game.Graph.Value;
 
@@ -42,6 +47,8 @@ namespace ZoneGraphTests
         public void SetUp()
         {
             _geometriesBefore = RoadGeometry.LiveCount;
+            _blobsBefore = ZoneGraph.LiveBlobCount;
+            AgentWorld.RegionSize = _regionSize;
             _game = new AgentWorld();
         }
 
@@ -49,6 +56,8 @@ namespace ZoneGraphTests
         public void TearDown()
         {
             _game.Dispose();
+            AgentWorld.RegionSize = ZoneGraphBuildSettings.DefaultRegionSize;
+            Assert.AreEqual(_blobsBefore, ZoneGraph.LiveBlobCount, "graph blobs leaked or freed twice");
             Assert.AreEqual(_geometriesBefore, RoadGeometry.LiveCount, "lane geometry leaked");
         }
 

@@ -231,12 +231,13 @@ namespace ZoneGraphTests
         {
             using var world = new World("road test");
             using var builder = new ZoneGraphTestBuilder();
+            using var flat = new FlatGraph();
             var entities = world.EntityManager;
             BlobAssetReference<ZoneGraphStorage> Graph()
             {
                 ZoneGraphBuildSystem.CompleteBuild(world);
                 using var query = new EntityQueryBuilder(Allocator.Temp).WithAll<ZoneGraphDataSource>().WithOptions(EntityQueryOptions.IncludeSystems).Build(entities);
-                return query.GetSingleton<ZoneGraphDataSource>().Storage;
+                return flat.Get(query.GetSingleton<ZoneGraphDataSource>().Graph);
             }
 
             Assert.IsFalse(Graph().IsCreated, "a world without roads needs no graph");
@@ -324,7 +325,7 @@ namespace ZoneGraphTests
             LogAssert.Expect(LogType.Error, new System.Text.RegularExpressions.Regex("same id"));
             ZoneGraphBuildSystem.CompleteBuild(world);
             using var query = new EntityQueryBuilder(Allocator.Temp).WithAll<ZoneGraphDataSource>().WithOptions(EntityQueryOptions.IncludeSystems).Build(world.EntityManager);
-            Assert.AreEqual(1, query.GetSingleton<ZoneGraphDataSource>().Storage.Value.Zones.Length);
+            Assert.AreEqual(1, query.GetSingleton<ZoneGraphDataSource>().Graph.Regions[0].Storage.Value.Zones.Length);
         }
 
         internal static Entity AddRoadEntity(EntityManager entities, ZoneGraphTestBuilder builder, ulong id, params float3[] corners)

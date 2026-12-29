@@ -18,7 +18,11 @@ MonoBehaviour:
     _direction: 1
     _tags:
       Mask: 1
+    _id: 0
   - _width: 3.5
     _direction: 2
     _tags:
       Mask: 1
+    _id: 1
+  _nextLaneId: 2
+  _id: 12828189198378172491

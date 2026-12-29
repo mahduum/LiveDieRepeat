@@ -20,8 +20,13 @@ using Random = Unity.Mathematics.Random;
 namespace ZoneGraphTests
 {
     /* The graph changes while the game runs: background build, publishing, and what happens to agents. */
+    [TestFixture(128f)]
+    [TestFixture(15f)]
     public class LiveRebuildTests
     {
+        private readonly float _regionSize;
+        public LiveRebuildTests(float regionSize) => _regionSize = regionSize;
+
         private const uint Car = 1u, Pedestrian = 2u, Downtown = 4u;
         private const float Step = AgentWorld.Speed * AgentWorld.DeltaTime;
         private static readonly ZoneLaneDesc Forward = ZoneGraphTestBuilder.Lane(3f, ZoneLaneDirection.Forward);
@@ -30,12 +35,14 @@ namespace ZoneGraphTests
         private static readonly float3[] FarAway = { new float3(500, 0, 0), new float3(500, 0, 100) };
 
         private AgentWorld _game;
-        private int _geometriesBefore;
+        private int _geometriesBefore, _blobsBefore;
 
         [SetUp]
         public void SetUp()
         {
             _geometriesBefore = RoadGeometry.LiveCount;
+            _blobsBefore = ZoneGraph.LiveBlobCount;
+            AgentWorld.RegionSize = _regionSize;
             _game = new AgentWorld();
         }
 
@@ -44,6 +51,8 @@ namespace ZoneGraphTests
         public void TearDown()
         {
             _game.Dispose();
+            AgentWorld.RegionSize = ZoneGraphBuildSettings.DefaultRegionSize;
+            Assert.AreEqual(_blobsBefore, ZoneGraph.LiveBlobCount, "graph blobs leaked or freed twice");
             Assert.AreEqual(_geometriesBefore, RoadGeometry.LiveCount, "lane geometry leaked or freed twice");
         }
 
@@ -197,7 +206,23 @@ namespace ZoneGraphTests
             var publish = world.GetOrCreateSystem<ZoneGraphPublishSystem>();
             build.Update(world.Unmanaged);
             publish.Update(world.Unmanaged);
-            Assert.AreEqual(1, world.EntityManager.GetComponentData<ZoneGraphDataSource>(publish).Storage.Value.Zones.Length);
+            Assert.AreEqual(1, world.EntityManager.GetComponentData<ZoneGraphDataSource>(publish).Graph.Regions[0].Storage.Value.Zones.Length);
+        }
+
+        /* In a chunk of its own: only a build that looks at all roads can tell which of the two stays. */
+        [Test]
+        public void EditorWorld_ReportsADoubleIdInOneUpdate()
+        {
+            using var world = new World("editor test", WorldFlags.Editor);
+            RoadBuilderTests.AddRoadEntity(world.EntityManager, _game.Profiles, 1, FarAway);
+            var build = world.GetOrCreateSystem<ZoneGraphBuildSystem>();
+            var publish = world.GetOrCreateSystem<ZoneGraphPublishSystem>();
+            build.Update(world.Unmanaged);
+            publish.Update(world.Unmanaged);
+            var road = RoadBuilderTests.AddRoadEntity(world.EntityManager, _game.Profiles, 1, FarAway);
+            world.EntityManager.AddComponent<LocalTransform>(road);
+            UnityEngine.TestTools.LogAssert.Expect(UnityEngine.LogType.Error, new System.Text.RegularExpressions.Regex("same id"));
+            build.Update(world.Unmanaged);
         }
 
         [Test]
@@ -205,7 +230,7 @@ namespace ZoneGraphTests
         {
             _game.AddRoad(5, OneWay, FarAway);
             _game.Build();
-            var old = _game.Graph;
+            var old = _game.Regions.Regions[0].Storage;
             Assert.AreEqual(1, old.Value.Zones.Length);
             _game.AddRoad(6, OneWay, FarAway);
             _game.Build();
@@ -419,12 +444,12 @@ namespace ZoneGraphTests
             var reader = _game.World.GetOrCreateSystem<SlowReaderSystem>();
             _game.AddRoad(1, OneWay, FarAway);
             reader.Update(_game.World.Unmanaged); // last, because creating entities waits for all jobs
-            for (int i = 0; i < 1000 && _game.Published.Generation == old; i++)
+            for (int i = 0; i < 1000 && _game.Published == old; i++)
             {
                 _game.Step();
                 Thread.Sleep(1);
             }
-            Assert.AreNotEqual(old, _game.Published.Generation, "not published");
+            Assert.AreNotEqual(old, _game.Published, "not published");
             Assert.AreEqual(0, SlowReaderSystem.SeenGeneration, "the main thread waited for the reader");
             Assert.IsFalse(SlowReaderSystem.TimedOut);
             Thread.Sleep(50); // time for a wrongly scheduled job to free the graph
@@ -542,18 +567,18 @@ namespace ZoneGraphTests
 
         private struct ReadJob : IJob
         {
-            public BlobAssetReference<ZoneGraphStorage> Storage;
+            public ZoneGraph Graph;
 
             public void Execute()
             {
                 TimedOut = !Gate.Wait(5000);
-                SeenGeneration = Storage.Value.DataHandle.Generation;
+                SeenGeneration = Graph.Version;
             }
         }
 
         public void OnUpdate(ref SystemState state)
         {
-            state.Dependency = new ReadJob { Storage = SystemAPI.GetSingleton<ZoneGraphDataSource>().Storage }.Schedule(state.Dependency);
+            state.Dependency = new ReadJob { Graph = SystemAPI.GetSingleton<ZoneGraphDataSource>().Graph }.Schedule(state.Dependency);
             JobHandle.ScheduleBatchedJobs();
         }
     }

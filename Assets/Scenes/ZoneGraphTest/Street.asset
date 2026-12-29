@@ -18,15 +18,21 @@ MonoBehaviour:
     _direction: 1
     _tags:
       Mask: 2
+    _id: 0
   - _width: 3.5
     _direction: 1
     _tags:
       Mask: 1
+    _id: 1
   - _width: 3.5
     _direction: 2
     _tags:
       Mask: 1
+    _id: 2
   - _width: 2
     _direction: 2
     _tags:
       Mask: 2
+    _id: 3
+  _nextLaneId: 4
+  _id: 499822265060050295

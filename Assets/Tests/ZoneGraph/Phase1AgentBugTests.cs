@@ -26,6 +26,7 @@ namespace ZoneGraphTests
         private World _world;
         private Entity _graph, _agent;
         private BlobAssetReference<ZoneGraphStorage> _blob;
+        private ZoneGraph _table;
         private double _time;
         private bool _roadsAreClosed;
 
@@ -45,7 +46,11 @@ namespace ZoneGraphTests
             _world.EntityManager.CompleteAllTrackedJobs();
             _world.Dispose();
             if (_closed.IsCreated) _closed.Dispose();
-            if (_blob.IsCreated) _blob.Dispose();
+            if (_blob.IsCreated)
+            {
+                _table.Dispose();
+                _blob.Dispose();
+            }
         }
 
         [Test]
@@ -230,7 +235,7 @@ namespace ZoneGraphTests
             else entities.SetComponentData(_graph, new ZoneGraphDataSource());
             Run(1);
             if (singletonDisappears) _graph = entities.CreateEntity(typeof(ZoneGraphDataSource));
-            entities.SetComponentData(_graph, new ZoneGraphDataSource { Storage = _blob });
+            entities.SetComponentData(_graph, new ZoneGraphDataSource { Graph = _table });
             float before = Position().z;
             Run(10);
             Assert.That(Position().z - before, Is.GreaterThan(1f), "the agent is stuck");
@@ -244,6 +249,7 @@ namespace ZoneGraphTests
             using var builder = new ZoneGraphTestBuilder();
             foreach (var (profile, points) in roads) builder.AddRoad(profile, points, _roadsAreClosed);
             _blob = builder.Build();
+            _table = ZoneGraph.Create(_blob, Allocator.Persistent);
         }
 
         private ZoneGraphShortPath PathOnLane(float length, out ZoneGraphCachedLaneFragment cache)
@@ -270,7 +276,7 @@ namespace ZoneGraphTests
             BuildGraph(roads);
             var entities = _world.EntityManager;
             _graph = entities.CreateEntity(typeof(ZoneGraphDataSource));
-            entities.SetComponentData(_graph, new ZoneGraphDataSource { Storage = _blob });
+            entities.SetComponentData(_graph, new ZoneGraphDataSource { Graph = _table });
             _closed = new NativeHashSet<LaneKey>(1, Allocator.Persistent);
             entities.AddComponentData(entities.CreateEntity(), new ZoneClosedLanes { Keys = _closed });
             _agent = AgentWorld.AddAgent(entities, position, filter);

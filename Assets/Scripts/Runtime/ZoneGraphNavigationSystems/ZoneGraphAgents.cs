@@ -25,10 +25,10 @@ namespace Runtime.ZoneGraphNavigationSystems
         {
             var place = new ZoneAgentPlace { Random = entities.GetComponentData<ZoneGraphAgentRandom>(agent).Value.state };
             var location = entities.GetComponentData<ZoneGraphLaneLocationFragment>(agent);
-            var graph = GetGraph(entities);
-            if (graph.IsCreated && graph.Value.Contains(location.LaneHandle))
+            var graph = GetSource(entities).Graph;
+            if (graph.Contains(location.LaneHandle))
             {
-                place.Lane = graph.Value.LaneKeys[location.LaneHandle.Index];
+                place.Lane = graph.GetKey(location.LaneHandle);
                 place.DistanceAlongLane = location.DistanceAlongLane;
             }
             return place;
@@ -39,18 +39,19 @@ namespace Runtime.ZoneGraphNavigationSystems
         {
             if (place.Random != 0) entities.SetComponentData(agent, new ZoneGraphAgentRandom { Value = new Random { state = place.Random } });
             var location = new ZoneGraphLaneLocationFragment { LaneHandle = ZoneGraphLaneHandle.Default };
-            var graph = GetGraph(entities);
-            int lane = graph.IsCreated ? ZoneGraphQuery.FindLane(ref graph.Value, place.Lane) : -1;
-            if (lane >= 0)
+            var source = GetSource(entities);
+            bool isFound = ZoneGraphQuery.FindLane(source.Graph, source.RoadRegions.AsReadOnly(), place.Lane, out var handle);
+            if (isFound)
             {
-                ref var storage = ref graph.Value;
+                ref var storage = ref source.Graph.GetStorage(handle);
+                int lane = handle.Index;
                 ZoneGraphQuery.GetLaneLength(ref storage, (uint)lane, out float length);
                 float distance = math.clamp(place.DistanceAlongLane, 0f, length);
                 ZoneGraphQuery.CalculateLaneSegmentIndexAtDistance(ref storage, lane, distance, out int segment);
                 float begin = storage.LanePointProgressions[segment], end = storage.LanePointProgressions[segment + 1];
                 float t = end > begin ? (distance - begin) / (end - begin) : 0f;
                 float3 direction = math.normalizesafe(storage.LanePoints[segment + 1] - storage.LanePoints[segment], math.forward());
-                location.LaneHandle = new ZoneGraphLaneHandle(lane, storage.DataHandle);
+                location.LaneHandle = handle;
                 location.DistanceAlongLane = distance;
                 location.LaneLength = length;
 
@@ -68,14 +69,15 @@ namespace Runtime.ZoneGraphNavigationSystems
             cachedLane.Reset();
             entities.SetComponentData(agent, cachedLane);
             entities.SetComponentEnabled<LaneLost>(agent, false);
-            entities.SetComponentEnabled<FollowPointPathDoneSignal>(agent, lane >= 0);
-            return lane >= 0;
+            entities.SetComponentEnabled<FollowPointPathDoneSignal>(agent, isFound);
+            return isFound;
         }
 
-        private static BlobAssetReference<ZoneGraphStorage> GetGraph(EntityManager entities)
+        private static ZoneGraphDataSource GetSource(EntityManager entities)
         {
+            entities.CompleteDependencyBeforeRO<ZoneGraphDataSource>();
             using var query = new EntityQueryBuilder(Allocator.Temp).WithAll<ZoneGraphDataSource>().WithOptions(EntityQueryOptions.IncludeSystems).Build(entities);
-            return query.GetSingleton<ZoneGraphDataSource>().Storage;
+            return query.GetSingleton<ZoneGraphDataSource>();
         }
     }
 }

@@ -30,8 +30,8 @@ namespace Runtime.ZoneGraphNavigationSystems
         [BurstCompile]
         public void OnUpdate(ref SystemState state)
         {
-            var storage = SystemAPI.GetSingleton<ZoneGraphDataSource>().Storage;
-            if (!storage.IsCreated)
+            var graph = SystemAPI.GetSingleton<ZoneGraphDataSource>().Graph;
+            if (!graph.IsCreated)
             {
                 return;
             }
@@ -39,17 +39,17 @@ namespace Runtime.ZoneGraphNavigationSystems
             var closed = SystemAPI.GetSingleton<ZoneClosedLanes>().Keys.AsReadOnly();
 
             // Order matters: a lane change must be cached before the path on the new lane is planned.
-            state.Dependency = new SnapToLaneJob { Storage = storage, Closed = closed }.ScheduleParallel(state.Dependency);
-            state.Dependency = new LaneChangedJob { Storage = storage }.ScheduleParallel(state.Dependency);
-            state.Dependency = new PathDoneJob { Storage = storage, Closed = closed }.ScheduleParallel(state.Dependency);
+            state.Dependency = new SnapToLaneJob { Graph = graph, Closed = closed }.ScheduleParallel(state.Dependency);
+            state.Dependency = new LaneChangedJob { Graph = graph }.ScheduleParallel(state.Dependency);
+            state.Dependency = new PathDoneJob { Graph = graph, Closed = closed }.ScheduleParallel(state.Dependency);
         }
 
-        /* Agents that are not on a lane yet (or whose lane belongs to another storage) look for the nearest lane. */
+        /* Agents that are not on a lane yet (or whose lane is not in this graph) look for the nearest lane. */
         [BurstCompile]
         [WithPresent(typeof(LaneLost))]
         private partial struct SnapToLaneJob : IJobEntity
         {
-            public BlobAssetReference<ZoneGraphStorage> Storage;
+            public ZoneGraph Graph;
             [ReadOnly] public NativeHashSet<LaneKey>.ReadOnly Closed;
 
             private void Execute(Entity entity, in LocalTransform transform, in ZoneGraphAgentSettings settings,
@@ -57,8 +57,7 @@ namespace Runtime.ZoneGraphNavigationSystems
                 ref ZoneGraphShortPath shortPath, ref FMassZoneGraphPathRequestFragment pathRequest,
                 ref ZoneGraphAgentRandom random, ref LaneLost lost, EnabledRefRW<LaneLost> isLost)
             {
-                ref var storage = ref Storage.Value;
-                if (storage.Contains(laneLocation.LaneHandle))
+                if (Graph.Contains(laneLocation.LaneHandle))
                 {
                     return;
                 }
@@ -87,15 +86,15 @@ namespace Runtime.ZoneGraphNavigationSystems
                     search.OwnTags = lost.OwnTags;
                     search.Direction = lost.Direction;
                 }
-                if (!ZoneGraphQuery.FindNearestOpenLane(ref storage, search, Closed, out var nearest))
+                if (!ZoneGraphQuery.FindNearestOpenLane(Graph, search, Closed, out var nearest))
                 {
                     return; // nothing in range, try again next frame
                 }
 
-                laneLocation.Set(ref storage, nearest);
+                laneLocation.Set(ref Graph.GetStorage(nearest.LaneHandle), nearest);
                 isLost.ValueRW = false;
 
-                PlanNextPath(ref storage, Closed, transform.Position, settings, ref laneLocation, ref cachedLane, ref shortPath,
+                PlanNextPath(Graph, Closed, transform.Position, settings, ref laneLocation, ref cachedLane, ref shortPath,
                     ref pathRequest, ref random);
             }
         }
@@ -105,13 +104,13 @@ namespace Runtime.ZoneGraphNavigationSystems
         [WithAll(typeof(CurrentLaneChangedSignal))]
         private partial struct LaneChangedJob : IJobEntity
         {
-            public BlobAssetReference<ZoneGraphStorage> Storage;
+            public ZoneGraph Graph;
 
             private void Execute(in ZoneGraphAgentSettings settings, in ZoneGraphLaneLocationFragment laneLocation,
                 ref ZoneGraphCachedLaneFragment cachedLane)
             {
-                if (!Storage.Value.Contains(laneLocation.LaneHandle)) return;
-                cachedLane.CacheLaneData(ref Storage.Value, laneLocation.LaneHandle, laneLocation.DistanceAlongLane,
+                if (!Graph.Contains(laneLocation.LaneHandle)) return;
+                cachedLane.CacheLaneData(ref Graph.GetStorage(laneLocation.LaneHandle), laneLocation.LaneHandle, laneLocation.DistanceAlongLane,
                     laneLocation.LaneLength, settings.CacheInflateDistance);
             }
         }
@@ -121,7 +120,7 @@ namespace Runtime.ZoneGraphNavigationSystems
         [WithAll(typeof(FollowPointPathDoneSignal))]
         private partial struct PathDoneJob : IJobEntity
         {
-            public BlobAssetReference<ZoneGraphStorage> Storage;
+            public ZoneGraph Graph;
             [ReadOnly] public NativeHashSet<LaneKey>.ReadOnly Closed;
 
             private void Execute(in LocalTransform transform, in ZoneGraphAgentSettings settings,
@@ -129,22 +128,22 @@ namespace Runtime.ZoneGraphNavigationSystems
                 ref ZoneGraphShortPath shortPath, ref FMassZoneGraphPathRequestFragment pathRequest,
                 ref ZoneGraphAgentRandom random)
             {
-                if (!Storage.Value.Contains(laneLocation.LaneHandle))
+                if (!Graph.Contains(laneLocation.LaneHandle))
                 {
                     return;
                 }
 
-                PlanNextPath(ref Storage.Value, Closed, transform.Position, settings, ref laneLocation, ref cachedLane,
+                PlanNextPath(Graph, Closed, transform.Position, settings, ref laneLocation, ref cachedLane,
                     ref shortPath, ref pathRequest, ref random);
             }
         }
 
-        private static void PlanNextPath(ref ZoneGraphStorage storage, in NativeHashSet<LaneKey>.ReadOnly closed, float3 position, in ZoneGraphAgentSettings settings,
+        private static void PlanNextPath(in ZoneGraph graph, in NativeHashSet<LaneKey>.ReadOnly closed, float3 position, in ZoneGraphAgentSettings settings,
             ref ZoneGraphLaneLocationFragment laneLocation, ref ZoneGraphCachedLaneFragment cachedLane,
             ref ZoneGraphShortPath shortPath, ref FMassZoneGraphPathRequestFragment pathRequest,
             ref ZoneGraphAgentRandom random)
         {
-            cachedLane.CacheLaneData(ref storage, laneLocation.LaneHandle, laneLocation.DistanceAlongLane,
+            cachedLane.CacheLaneData(ref graph.GetStorage(laneLocation.LaneHandle), laneLocation.LaneHandle, laneLocation.DistanceAlongLane,
                 laneLocation.LaneLength, settings.CacheInflateDistance);
 
             var nextLane = ZoneGraphLaneHandle.Default;
@@ -152,15 +151,15 @@ namespace Runtime.ZoneGraphNavigationSystems
             var linkedLanes = new NativeList<ZoneGraphLinkedLane>(4, Allocator.Temp);
 
             // Continue onto a random outgoing lane...
-            ZoneGraphQuery.GetLinkedLanes(ref storage, laneLocation.LaneHandle.Index, ZoneLaneLinkType.Outgoing,
+            ZoneGraphQuery.GetLinkedLanes(graph, laneLocation.LaneHandle, ZoneLaneLinkType.Outgoing,
                 ZoneLaneLinkFlags.None, ZoneLaneLinkFlags.None, linkedLanes);
-            RemoveForbiddenLanes(ref storage, closed, settings.LaneFilter, linkedLanes);
+            RemoveForbiddenLanes(graph, closed, settings.LaneFilter, linkedLanes);
             if (linkedLanes.Length == 0)
             {
                 // ...or U-turn onto an adjacent lane running in the opposite direction (its start is next to our end).
-                ZoneGraphQuery.GetLinkedLanes(ref storage, laneLocation.LaneHandle.Index, ZoneLaneLinkType.Adjacent,
+                ZoneGraphQuery.GetLinkedLanes(graph, laneLocation.LaneHandle, ZoneLaneLinkType.Adjacent,
                     ZoneLaneLinkFlags.OppositeDirection, ZoneLaneLinkFlags.None, linkedLanes);
-                RemoveForbiddenLanes(ref storage, closed, settings.LaneFilter, linkedLanes);
+                RemoveForbiddenLanes(graph, closed, settings.LaneFilter, linkedLanes);
             }
 
             if (linkedLanes.Length > 0)
@@ -189,13 +188,13 @@ namespace Runtime.ZoneGraphNavigationSystems
             shortPath.ProgressDistance = leftoverDistance;
         }
 
-        private static void RemoveForbiddenLanes(ref ZoneGraphStorage storage, in NativeHashSet<LaneKey>.ReadOnly closed, in ZoneGraphTagFilter filter,
+        private static void RemoveForbiddenLanes(in ZoneGraph graph, in NativeHashSet<LaneKey>.ReadOnly closed, in ZoneGraphTagFilter filter,
             NativeList<ZoneGraphLinkedLane> linkedLanes)
         {
             for (int i = linkedLanes.Length - 1; i >= 0; i--)
             {
-                int lane = linkedLanes[i].DestinationLaneHandle.Index;
-                if (!filter.Pass(storage.Lanes[lane].Tags) || closed.Contains(storage.LaneKeys[lane]))
+                var lane = linkedLanes[i].DestinationLaneHandle;
+                if (!filter.Pass(graph.GetStorage(lane).Lanes[lane.Index].Tags) || closed.Contains(graph.GetKey(lane)))
                 {
                     linkedLanes.RemoveAt(i);
                 }

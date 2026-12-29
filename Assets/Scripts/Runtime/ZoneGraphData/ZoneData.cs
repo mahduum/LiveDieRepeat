@@ -43,6 +43,8 @@ namespace Runtime.ZoneGraphData
         public MinMaxAABB Bounds;//for spacial sorting in BVTree or Grid
         /*The road this zone was built from*/
         public ulong RoadId;
+        /*Its lanes are linked over larger gaps, see ZoneGraphBuildSettings.HandDrawnTolerance*/
+        public bool IsHandDrawn;
         /*Tags of the road, already included in the tags of its lanes*/
         public ZoneGraphTagMask Tags;
     }

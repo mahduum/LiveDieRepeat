@@ -41,13 +41,16 @@ namespace ZoneGraphTests
             }
         }
 
+        private readonly ZoneGraphTestSupport.FlatGraph _flat = new ZoneGraphTestSupport.FlatGraph();
+
+        /* All regions in one. */
         public BlobAssetReference<ZoneGraphStorage> Graph
         {
             get
             {
                 ZoneGraphBuildSystem.CompleteBuild(World);
                 using var query = new EntityQueryBuilder(Unity.Collections.Allocator.Temp).WithAll<ZoneGraphDataSource>().WithOptions(EntityQueryOptions.IncludeSystems).Build(World.EntityManager);
-                return query.GetSingleton<ZoneGraphDataSource>().Storage;
+                return _flat.Get(query.GetSingleton<ZoneGraphDataSource>().Graph);
             }
         }
 
@@ -69,6 +72,7 @@ namespace ZoneGraphTests
 
         public void Dispose()
         {
+            _flat.Dispose();
             World.Dispose();
             _blobs.Dispose();
             EditorSceneManager.ClosePreviewScene(Scene);

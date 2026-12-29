@@ -6,8 +6,9 @@ using UnityEngine;
 
 namespace Runtime.ZoneGraphData
 {
-    /* Read-only queries over a ZoneGraphStorage blob (port of UE::ZoneGraph::Query). All lane/segment indices are global
-       indices into the storage arrays; a "segment" i is the line from LanePoints[i] to LanePoints[i + 1]. */
+    /* Read-only queries (port of UE::ZoneGraph::Query). Those that take a ZoneGraph see all regions and the links between them. Those that take
+       a ZoneGraphStorage see one region only: enough for a single lane and its neighbours on the same road. Lane and segment indices are indices
+       into the arrays of the storage; a "segment" i is the line from LanePoints[i] to LanePoints[i + 1]. */
     public static class ZoneGraphQuery
     {
         /*Parametric position [0..1] of the point on segment start->end that is closest to point.*/
@@ -134,6 +135,49 @@ namespace Runtime.ZoneGraphData
             return true;
         }
         
+        /* Also links to lanes of other regions, after those within the region. */
+        public static void GetLinkedLanes(in ZoneGraph graph, ZoneGraphLaneHandle lane, ZoneLaneLinkType types, ZoneLaneLinkFlags includeFlags, ZoneLaneLinkFlags excludeFlags,
+            NativeList<ZoneGraphLinkedLane> outLinkedLanes)
+        {
+            GetLinkedLanes(ref graph.GetStorage(lane), lane.Index, types, includeFlags, excludeFlags, outLinkedLanes);
+            var border = graph.Regions[(int)lane.DataHandle.Index].Border;
+            if (!border.IsCreated) return;
+            ref var links = ref border.Value.Links;
+            for (int i = FindFirstLink(ref links, lane.Index); i < links.Length && links[i].SourceLane == lane.Index; i++)
+            {
+                var link = links[i];
+                if ((link.Type & types) == ZoneLaneLinkType.None) continue;
+                outLinkedLanes.Add(new ZoneGraphLinkedLane { DestinationLaneHandle = GetDestination(graph, link), Type = link.Type });
+            }
+        }
+
+        private static ZoneGraphLaneHandle GetDestination(in ZoneGraph graph, in ZoneBorderLink link) =>
+            new ZoneGraphLaneHandle(link.DestinationLane, new ZoneGraphDataHandle((uint)link.DestinationRegion, graph.Regions[link.DestinationRegion].Generation));
+
+        private static int FindFirstLink(ref BlobArray<ZoneBorderLink> links, int lane)
+        {
+            int low = 0, high = links.Length;
+            while (low < high)
+            {
+                int middle = (low + high) >> 1;
+                if (links[middle].SourceLane < lane) low = middle + 1; else high = middle;
+            }
+            return low;
+        }
+
+        public static bool HasLink(in ZoneGraph graph, ZoneGraphLaneHandle from, ZoneGraphLaneHandle to, ZoneLaneLinkType type)
+        {
+            if (from.DataHandle == to.DataHandle) return HasLink(ref graph.GetStorage(from), from.Index, to.Index, type);
+            var border = graph.Regions[(int)from.DataHandle.Index].Border;
+            if (!border.IsCreated) return false;
+            ref var links = ref border.Value.Links;
+            for (int i = FindFirstLink(ref links, from.Index); i < links.Length && links[i].SourceLane == from.Index; i++)
+            {
+                if (links[i].Type == type && GetDestination(graph, links[i]) == to) return true;
+            }
+            return false;
+        }
+
         public static bool LinkMatches
         (
             in ZoneLaneLinkData link,
@@ -173,47 +217,68 @@ namespace Runtime.ZoneGraphData
         }
 
         /* The nearest open lane, or a closed one if there is no other. */
-        public static bool FindNearestOpenLane(ref ZoneGraphStorage storage, LaneSearch search, in NativeHashSet<LaneKey>.ReadOnly closed, out ZoneGraphLaneLocation location)
+        public static bool FindNearestOpenLane(in ZoneGraph graph, LaneSearch search, in NativeHashSet<LaneKey>.ReadOnly closed, out ZoneGraphLaneLocation location)
         {
             search.Closed = closed;
-            if (FindNearestLane(ref storage, search, out location, out _)) return true;
+            if (FindNearestLane(graph, search, out location, out _)) return true;
             search.Closed = default;
-            return !closed.IsEmpty && FindNearestLane(ref storage, search, out location, out _);
+            return !closed.IsEmpty && FindNearestLane(graph, search, out location, out _);
         }
 
         /*Point nearest to bounds.Center on any lane that passes the tag filter.*/
         public static bool FindNearestLane(ref ZoneGraphStorage storage, AABB bounds, ZoneGraphTagFilter tagFilter, ref ZoneGraphLaneLocation outLaneLocation, ref float outDistanceSqr) =>
             FindNearestLane(ref storage, new LaneSearch { Bounds = bounds, Filter = tagFilter }, out outLaneLocation, out outDistanceSqr);
 
-        /*Of lanes at exactly the same distance, which is common where lanes meet, the one with the lowest index wins.*/
+        /*Of lanes at exactly the same distance, which is common where lanes meet, the first one of the road with the lowest id wins.*/
+        public static bool FindNearestLane(in ZoneGraph graph, in LaneSearch search, out ZoneGraphLaneLocation outLaneLocation, out float outDistanceSqr)
+        {
+            var nearest = Nearest.None(search);
+            for (int i = 0; i < graph.Tree.Length;)
+            {
+                var node = graph.Tree[i];
+                bool overlaps = nearest.MayBeIn(node, search);
+                if (overlaps && node.Zone >= 0) SearchZones(ref graph.Regions[node.Zone].Storage.Value, node.Zone, search, ref nearest);
+                i = overlaps ? i + 1 : node.Skip;
+            }
+            if (nearest.Lane >= 0) return nearest.ToLocation(ref graph.Regions[nearest.Region].Storage.Value, out outLaneLocation, out outDistanceSqr);
+            outLaneLocation = default;
+            outLaneLocation.Reset();
+            outDistanceSqr = 0f;
+            return false;
+        }
+
+        /*The same for one region only.*/
         public static bool FindNearestLane(ref ZoneGraphStorage storage, in LaneSearch search, out ZoneGraphLaneLocation outLaneLocation, out float outDistanceSqr)
         {
             var nearest = Nearest.None(search);
-            float3 min = search.Bounds.Min, max = search.Bounds.Max, center = search.Bounds.Center;
+            SearchZones(ref storage, 0, search, ref nearest);
+            return nearest.ToLocation(ref storage, out outLaneLocation, out outDistanceSqr);
+        }
+
+        private static void SearchZones(ref ZoneGraphStorage storage, int region, in LaneSearch search, ref Nearest nearest)
+        {
             for (int i = 0; i < storage.ZoneTree.Length;)
             {
                 ref var node = ref storage.ZoneTree[i];
-                bool overlaps = math.all(node.Min <= max & node.Max >= min)
-                                && math.distancesq(center, math.clamp(center, node.Min, node.Max)) <= nearest.DistanceSqr;
+                bool overlaps = nearest.MayBeIn(node, search);
                 if (overlaps && node.Zone >= 0)
                 {
                     ref var zone = ref storage.Zones[node.Zone];
-                    for (int lane = zone.LanesBegin; lane < zone.LanesEnd; lane++) SearchLane(ref storage, lane, search, ref nearest);
+                    for (int lane = zone.LanesBegin; lane < zone.LanesEnd; lane++) SearchLane(ref storage, region, zone.RoadId, lane, search, ref nearest);
                 }
                 i = overlaps ? i + 1 : node.Skip;
             }
-            return nearest.ToLocation(ref storage, out outLaneLocation, out outDistanceSqr);
         }
 
         /*The same for one lane only.*/
         public static bool FindNearestOnLane(ref ZoneGraphStorage storage, int lane, in LaneSearch search, out ZoneGraphLaneLocation outLaneLocation, out float outDistanceSqr)
         {
             var nearest = Nearest.None(search);
-            SearchLane(ref storage, lane, search, ref nearest);
+            SearchLane(ref storage, 0, 0, lane, search, ref nearest);
             return nearest.ToLocation(ref storage, out outLaneLocation, out outDistanceSqr);
         }
 
-        private static void SearchLane(ref ZoneGraphStorage storage, int laneIndex, in LaneSearch search, ref Nearest nearest)
+        private static void SearchLane(ref ZoneGraphStorage storage, int region, ulong road, int laneIndex, in LaneSearch search, ref Nearest nearest)
         {
             var lane = storage.Lanes[laneIndex];
             if (!search.Filter.Pass(lane.Tags)
@@ -227,21 +292,28 @@ namespace Runtime.ZoneGraphData
                 float t = ClosestTimeOnSegment(search.Bounds.Center, start, end);
                 float3 position = math.lerp(start, end, t);
                 float distanceSqr = math.distancesq(search.Bounds.Center, position);
-                if (distanceSqr > nearest.DistanceSqr || (distanceSqr == nearest.DistanceSqr && (nearest.Lane < 0 || nearest.Lane <= laneIndex))
+                if (distanceSqr > nearest.DistanceSqr || (distanceSqr == nearest.DistanceSqr && (nearest.Lane < 0 || !nearest.ComesAfter(road, laneIndex)))
                     || !search.Bounds.Contains(position)) continue;
                 if (!anyDirection && math.dot(math.normalizesafe(end - start), search.Direction) <= 0.5f) continue;
-                nearest = new Nearest { DistanceSqr = distanceSqr, Lane = laneIndex, Segment = i, T = t, Position = position };
+                nearest = new Nearest { DistanceSqr = distanceSqr, Region = region, Road = road, Lane = laneIndex, Segment = i, T = t, Position = position };
             }
         }
 
         private struct Nearest
         {
             public float DistanceSqr;
-            public int Lane, Segment;
+            public ulong Road;
+            public int Region, Lane, Segment;
             public float T;
             public float3 Position;
 
             public static Nearest None(in LaneSearch search) => new Nearest { DistanceSqr = math.lengthsq(search.Bounds.Extents), Lane = -1 };
+
+            public readonly bool ComesAfter(ulong road, int lane) => Road != road ? Road > road : Lane > lane;
+
+            public readonly bool MayBeIn(in ZoneTreeNode node, in LaneSearch search) =>
+                math.all(node.Min <= search.Bounds.Max & node.Max >= search.Bounds.Min)
+                && math.distancesq(search.Bounds.Center, math.clamp(search.Bounds.Center, node.Min, node.Max)) <= DistanceSqr;
 
             public readonly bool ToLocation(ref ZoneGraphStorage storage, out ZoneGraphLaneLocation location, out float distanceSqr)
             {
@@ -264,7 +336,18 @@ namespace Runtime.ZoneGraphData
             }
         }
 
-        /*Index of the lane with this key, or -1. Zones are sorted by road id and have few lanes.*/
+        /* The lane with this key. */
+        public static bool FindLane(in ZoneGraph graph, in NativeHashMap<ulong, int>.ReadOnly roadRegions, in LaneKey key, out ZoneGraphLaneHandle lane)
+        {
+            lane = ZoneGraphLaneHandle.Default;
+            if (!graph.IsCreated || !roadRegions.TryGetValue(key.Road, out int region)) return false;
+            int index = FindLane(ref graph.Regions[region].Storage.Value, key);
+            if (index < 0) return false;
+            lane = new ZoneGraphLaneHandle(index, new ZoneGraphDataHandle((uint)region, graph.Regions[region].Generation));
+            return true;
+        }
+
+        /*Index of the lane with this key in one region, or -1. Zones are sorted by road id and have few lanes.*/
         public static int FindLane(ref ZoneGraphStorage storage, in LaneKey key)
         {
             int low = 0, high = storage.Zones.Length - 1;

@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using Data;
 using Unity.Collections;
+using Unity.Collections.LowLevel.Unsafe;
 using Unity.Mathematics;
 
 namespace Runtime.ZoneGraphData
@@ -77,6 +78,57 @@ namespace Runtime.ZoneGraphData
             }
             road.EntriesEnd = Entries.Length;
             Roads.Add(road);
+        }
+
+        /* The road with everything that belongs to it. */
+        internal readonly ZoneRoadCopy Copy(int index, AllocatorManager.AllocatorHandle allocator)
+        {
+            var road = Roads[index];
+            int lanesEnd = road.EntriesEnd > road.EntriesBegin ? Entries[road.EntriesEnd - 1].LanesEnd : road.LanesEnd;
+            var copy = new ZoneRoadCopy
+            {
+                Road = road,
+                Points = Slice(Points, road.PointsBegin, road.PointsEnd, allocator),
+                Lanes = Slice(Lanes, road.LanesBegin, lanesEnd, allocator),
+                Entries = Slice(Entries, road.EntriesBegin, road.EntriesEnd, allocator),
+            };
+            copy.Road = Shift(road, -road.PointsBegin, -road.LanesBegin, -road.EntriesBegin);
+            for (int i = 0; i < copy.Entries.Length; i++) copy.Entries[i] = Shift(copy.Entries[i], -road.LanesBegin);
+            return copy;
+        }
+
+        internal void Add(in ZoneRoadCopy copy)
+        {
+            int lanes = Lanes.Length;
+            Roads.Add(Shift(copy.Road, Points.Length, lanes, Entries.Length));
+            foreach (var point in copy.Points) Points.Add(point);
+            foreach (var lane in copy.Lanes) Lanes.Add(lane);
+            foreach (var entry in copy.Entries) Entries.Add(Shift(entry, lanes));
+        }
+
+        private static Road Shift(Road road, int points, int lanes, int entries)
+        {
+            road.PointsBegin += points;
+            road.PointsEnd += points;
+            road.LanesBegin += lanes;
+            road.LanesEnd += lanes;
+            road.EntriesBegin += entries;
+            road.EntriesEnd += entries;
+            return road;
+        }
+
+        private static Entry Shift(Entry entry, int lanes)
+        {
+            entry.LanesBegin += lanes;
+            entry.LanesEnd += lanes;
+            return entry;
+        }
+
+        private static UnsafeList<T> Slice<T>(in NativeList<T> list, int begin, int end, AllocatorManager.AllocatorHandle allocator) where T : unmanaged
+        {
+            var result = new UnsafeList<T>(math.max(1, end - begin), allocator);
+            for (int i = begin; i < end; i++) result.AddNoResize(list[i]);
+            return result;
         }
 
         /* The lane as seen from the other end of the road. */
@@ -159,6 +211,22 @@ namespace Runtime.ZoneGraphData
         private struct RoadComparer : IComparer<Road>
         {
             public int Compare(Road a, Road b) => a.Id != b.Id ? a.Id.CompareTo(b.Id) : a.PointsBegin.CompareTo(b.PointsBegin);
+        }
+    }
+
+    /* One road outside a ZoneRoadSet, all ranges start at 0. */
+    internal struct ZoneRoadCopy : IDisposable
+    {
+        public ZoneRoadSet.Road Road;
+        public UnsafeList<ZoneRoadPoint> Points;
+        public UnsafeList<ZoneLaneDesc> Lanes;
+        public UnsafeList<ZoneRoadSet.Entry> Entries;
+
+        public void Dispose()
+        {
+            Points.Dispose();
+            Lanes.Dispose();
+            Entries.Dispose();
         }
     }
 }

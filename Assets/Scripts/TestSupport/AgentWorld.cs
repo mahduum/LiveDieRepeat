@@ -9,24 +9,28 @@ using Unity.Core;
 using Unity.Entities;
 using Unity.Mathematics;
 using Unity.Transforms;
-using ZoneGraphTestSupport;
 
-namespace ZoneGraphTests
+namespace ZoneGraphTestSupport
 {
     /* A small game: roads as entities, the background build and agents. */
-    internal sealed class AgentWorld : IDisposable
+    public sealed class AgentWorld : IDisposable
     {
         public const float DeltaTime = 0.1f, Speed = 7f;
+        /* For all worlds that are made from now on. Test classes set it to run with few and with many regions. */
+        public static float RegionSize = ZoneGraphBuildSettings.DefaultRegionSize;
 
         public readonly World World = new World("ZoneGraph game test");
         public readonly ZoneGraphTestBuilder Profiles = new ZoneGraphTestBuilder();
         private readonly EntityQuery _source;
+        private readonly FlatGraph _flat = new FlatGraph();
         private double _time;
 
         public EntityManager Entities => World.EntityManager;
-        public BlobAssetReference<ZoneGraphStorage> Graph => _source.GetSingleton<ZoneGraphDataSource>().Storage;
+        public ZoneGraph Regions => _source.GetSingleton<ZoneGraphDataSource>().Graph;
+        /* All regions in one. */
+        public BlobAssetReference<ZoneGraphStorage> Graph => _flat.Get(Regions);
         /* Read by the main thread without waiting for jobs. */
-        public ZoneGraphDataHandle Published => World.Unmanaged.GetUnsafeSystemRef<ZoneGraphPublishSystem>(World.GetExistingSystem<ZoneGraphPublishSystem>()).Published;
+        public uint Published => World.Unmanaged.GetUnsafeSystemRef<ZoneGraphPublishSystem>(World.GetExistingSystem<ZoneGraphPublishSystem>()).Published;
         public ref ZoneGraphBuildSystem Builder =>
             ref World.Unmanaged.GetUnsafeSystemRef<ZoneGraphBuildSystem>(World.GetExistingSystem<ZoneGraphBuildSystem>());
 
@@ -39,10 +43,15 @@ namespace ZoneGraphTests
             simulation.AddSystemToUpdateList(World.GetOrCreateSystem<ZoneClosedLaneSystem>());
             simulation.SortSystems();
             _source = new EntityQueryBuilder(Allocator.Temp).WithAll<ZoneGraphDataSource>().WithOptions(EntityQueryOptions.IncludeSystems).Build(Entities);
+            var settings = ZoneGraphBuildSettings.Default;
+            settings.RegionSize = RegionSize;
+            settings.SourceId = ulong.MaxValue; // others win
+            Entities.AddComponentData(Entities.CreateEntity(), settings);
         }
 
         public void Dispose()
         {
+            _flat.Dispose();
             World.Dispose();
             Profiles.Dispose();
         }
@@ -92,7 +101,7 @@ namespace ZoneGraphTests
         public float3 Position(Entity agent) => Entities.GetComponentData<LocalTransform>(agent).Position;
         public ZoneGraphLaneLocationFragment Lane(Entity agent) => Entities.GetComponentData<ZoneGraphLaneLocationFragment>(agent);
         public bool IsLost(Entity agent) => Entities.IsComponentEnabled<LaneLost>(agent);
-        public LaneKey Key(Entity agent) => Graph.Value.LaneKeys[Lane(agent).LaneHandle.Index];
+        public LaneKey Key(Entity agent) => Regions.GetKey(Lane(agent).LaneHandle);
 
         /* The components of ZoneGraphAgentAuthoring. */
         public static Entity AddAgent(EntityManager entities, float3 position, ZoneGraphTagFilter filter)

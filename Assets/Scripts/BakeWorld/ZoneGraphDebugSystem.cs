@@ -16,16 +16,15 @@ namespace BakeWorld
         private const int MaxDrawnLanes = 5000;
         private const float Seconds = 10f;
 
-        private ZoneGraphDataHandle _drawn;
+        private uint _drawn;
 
         public void OnCreate(ref SystemState state) => state.RequireForUpdate<ZoneGraphDataSource>();
 
         public void OnUpdate(ref SystemState state)
         {
-            var source = SystemAPI.GetSingleton<ZoneGraphDataSource>().Storage;
-            if (!source.IsCreated || source.Value.DataHandle == _drawn) return;
-            ref var graph = ref source.Value;
-            _drawn = graph.DataHandle;
+            var graph = SystemAPI.GetSingleton<ZoneGraphDataSource>().Graph;
+            if (!graph.IsCreated || graph.Version == _drawn) return;
+            _drawn = graph.Version;
 
             // through a read-only lookup: buffers in SystemAPI.Query count as written, which marks every road as changed
             var pointLookup = SystemAPI.GetBufferLookup<ZoneRoadPoint>(true);
@@ -39,6 +38,18 @@ namespace BakeWorld
             }
 
             var random = new Random(1);
+            int drawnLanes = 0;
+            foreach (var region in graph.Regions)
+            {
+                if (!region.Storage.IsCreated) continue;
+                Draw(ref region.Storage.Value, ref random);
+                drawnLanes += region.Storage.Value.Lanes.Length;
+                if (drawnLanes >= MaxDrawnLanes) break;
+            }
+        }
+
+        private static void Draw(ref ZoneGraphStorage graph, ref Random random)
+        {
             for (int i = 0; i < math.min(graph.Lanes.Length, MaxDrawnLanes); i++)
             {
                 var lane = graph.Lanes[i];

@@ -86,9 +86,7 @@ namespace Runtime.ZoneGraphData
 
             registry = ref ZoneGraphRoads.GetRegistry(entities); // entities were destroyed since
             registry.LastId = math.max(registry.LastId, content.LastId);
-            registry.Replaced.Clear();
-            foreach (ulong id in content.Replaced) registry.Replaced.Add(id);
-            registry.Version++;
+            registry.ResetReplaced(content.Replaced);
 
             foreach (var road in content.Roads)
             {

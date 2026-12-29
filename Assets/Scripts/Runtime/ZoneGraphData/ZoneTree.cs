@@ -1,6 +1,5 @@
 using System.Collections.Generic;
 using Unity.Collections;
-using Unity.Entities;
 using Unity.Mathematics;
 
 namespace Runtime.ZoneGraphData
@@ -26,16 +25,18 @@ namespace Runtime.ZoneGraphData
         /* A tree over n zones has 2n - 1 nodes. */
         public static int NodeCount(int zoneCount) => math.max(0, zoneCount * 2 - 1);
 
-        public static void Build(NativeArray<MinMaxAABB> zoneBounds, ref BlobBuilderArray<ZoneTreeNode> nodes)
+        public static NativeArray<ZoneTreeNode> Build(NativeArray<MinMaxAABB> zoneBounds)
         {
-            if (zoneBounds.Length == 0) return;
+            var nodes = new NativeArray<ZoneTreeNode>(NodeCount(zoneBounds.Length), Allocator.Temp);
+            if (zoneBounds.Length == 0) return nodes;
             var zones = new NativeArray<int>(zoneBounds.Length, Allocator.Temp);
             for (int i = 0; i < zones.Length; i++) zones[i] = i;
             int count = 0;
-            new ZoneTreeBuilder { _bounds = zoneBounds }.AddNode(zones, ref nodes, ref count);
+            new ZoneTreeBuilder { _bounds = zoneBounds }.AddNode(zones, nodes, ref count);
+            return nodes;
         }
 
-        private void AddNode(NativeArray<int> zones, ref BlobBuilderArray<ZoneTreeNode> nodes, ref int count)
+        private void AddNode(NativeArray<int> zones, NativeArray<ZoneTreeNode> nodes, ref int count)
         {
             int index = count++;
             var bounds = MinMaxAABB.Empty;
@@ -51,8 +52,8 @@ namespace Runtime.ZoneGraphData
                 _axis = size.x >= size.y && size.x >= size.z ? 0 : size.z >= size.y ? 2 : 1;
                 zones.Sort(this);
                 int half = zones.Length / 2;
-                AddNode(zones.GetSubArray(0, half), ref nodes, ref count);
-                AddNode(zones.GetSubArray(half, zones.Length - half), ref nodes, ref count);
+                AddNode(zones.GetSubArray(0, half), nodes, ref count);
+                AddNode(zones.GetSubArray(half, zones.Length - half), nodes, ref count);
             }
             nodes[index] = new ZoneTreeNode { Min = bounds.Min, Max = bounds.Max, Zone = zones.Length == 1 ? zones[0] : -1, Skip = count };
         }

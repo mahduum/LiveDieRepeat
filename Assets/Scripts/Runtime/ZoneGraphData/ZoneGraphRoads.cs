@@ -47,13 +47,77 @@ namespace Runtime.ZoneGraphData
             if (entities.HasComponent<ZoneRuntimeRoad>(road)) return road;
             ulong id = entities.GetComponentData<ZoneRoad>(road).Id;
             if (!GetRegistry(entities).Replaced.Contains(id)) return road;
+            entities.CompleteDependencyBeforeRO<ZoneRoad>();
             using var query = new EntityQueryBuilder(Allocator.Temp).WithAll<ZoneRuntimeRoad, ZoneRoad>().Build(entities);
-            using var copies = query.ToEntityArray(Allocator.Temp);
-            foreach (var copy in copies)
+            using var result = new NativeReference<Entity>(Allocator.TempJob);
+            new FindRoadJob { EntityHandle = entities.GetEntityTypeHandle(), RoadHandle = entities.GetComponentTypeHandle<ZoneRoad>(true), Id = id, Result = result }.Run(query);
+            return result.Value;
+        }
+
+        /* With thousands of roads these searches are only fast enough for every edit when compiled by Burst. */
+        [BurstCompile]
+        private struct FindRoadJob : IJobChunk
+        {
+            [ReadOnly] public EntityTypeHandle EntityHandle;
+            [ReadOnly] public ComponentTypeHandle<ZoneRoad> RoadHandle;
+            public ulong Id;
+            public NativeReference<Entity> Result;
+
+            public void Execute(in ArchetypeChunk chunk, int unfilteredChunkIndex, bool useEnabledMask, in v128 chunkEnabledMask)
             {
-                if (entities.GetComponentData<ZoneRoad>(copy).Id == id) return copy;
+                if (Result.Value != Entity.Null) return;
+                var roads = chunk.GetNativeArray(ref RoadHandle);
+                for (int i = 0; i < roads.Length; i++)
+                {
+                    if (roads[i].Id == Id) Result.Value = chunk.GetNativeArray(EntityHandle)[i];
+                }
             }
-            return Entity.Null;
+        }
+
+        /* Junctions with an entry for the end of a road (RoadId), or with entries that do not know their road and lie at one of the Ends. */
+        [BurstCompile]
+        private struct FindJunctionsJob : IJobChunk
+        {
+            [ReadOnly] public EntityTypeHandle EntityHandle;
+            [ReadOnly] public ComponentTypeHandle<ZoneRoad> RoadHandle;
+            [ReadOnly] public BufferTypeHandle<ZoneJunctionEntry> EntryHandle;
+            [ReadOnly] public ComponentTypeHandle<ZoneRuntimeRoad> RuntimeHandle;
+            [ReadOnly] public NativeHashSet<ulong> Replaced;
+            [ReadOnly] public NativeList<FreeEnd> Ends;
+            public float MaxDistance;
+            public ulong RoadId;
+            public NativeList<Entity> Result;
+
+            public void Execute(in ArchetypeChunk chunk, int unfilteredChunkIndex, bool useEnabledMask, in v128 chunkEnabledMask)
+            {
+                var roads = chunk.GetNativeArray(ref RoadHandle);
+                var entries = chunk.GetBufferAccessor(ref EntryHandle);
+                bool isRuntime = chunk.Has(ref RuntimeHandle);
+                for (int i = 0; i < chunk.Count; i++)
+                {
+                    foreach (var entry in entries[i].AsNativeArray())
+                    {
+                        if (RoadId != 0 ? entry.RoadId != RoadId : entry.RoadId != 0 || FindEnd(entry, Ends, MaxDistance) < 0) continue;
+                        if (isRuntime || !Replaced.Contains(roads[i].Id)) Result.Add(chunk.GetNativeArray(EntityHandle)[i]);
+                        break;
+                    }
+                }
+            }
+        }
+
+        private static NativeList<Entity> FindJunctions(EntityManager entities, ulong road, NativeList<FreeEnd> ends, float maxDistance)
+        {
+            entities.CompleteDependencyBeforeRO<ZoneRoad>();
+            entities.CompleteDependencyBeforeRO<ZoneJunctionEntry>();
+            using var query = new EntityQueryBuilder(Allocator.Temp).WithAll<ZoneJunctionEntry, ZoneRoad>().Build(entities);
+            var result = new NativeList<Entity>(Allocator.TempJob);
+            new FindJunctionsJob
+            {
+                EntityHandle = entities.GetEntityTypeHandle(), RoadHandle = entities.GetComponentTypeHandle<ZoneRoad>(true), EntryHandle = entities.GetBufferTypeHandle<ZoneJunctionEntry>(true),
+                RuntimeHandle = entities.GetComponentTypeHandle<ZoneRuntimeRoad>(true), Replaced = GetRegistry(entities).Replaced, Ends = ends, MaxDistance = maxDistance,
+                RoadId = road, Result = result,
+            }.Run(query);
+            return result;
         }
 
         private static void Require(EntityManager entities, ref Entity road)
@@ -399,7 +463,7 @@ namespace Runtime.ZoneGraphData
             {
                 RoadHandle = entities.GetComponentTypeHandle<ZoneRoad>(true), PointHandle = entities.GetBufferTypeHandle<ZoneRoadPoint>(true),
                 EntryHandle = entities.GetBufferTypeHandle<ZoneJunctionEntry>(true), RuntimeHandle = entities.GetComponentTypeHandle<ZoneRuntimeRoad>(true),
-                Replaced = GetRegistry(entities).Replaced, Roads = drawn, DrawnCount = drawn.Roads.Length, Radius = settings.SnapDistance * 2f,
+                Replaced = GetRegistry(entities).Replaced, Roads = drawn, DrawnCount = drawn.Roads.Length, Radius = settings.SnapDistance * ZoneRoadSnapping.Reach,
             }.Run(query);
             drawn.Prepare(settings);
             return ZoneGraphBuilder.Build(drawn, settings, new ZoneGraphDataHandle(0, 0));
@@ -505,12 +569,7 @@ namespace Runtime.ZoneGraphData
             return ref query.GetSingletonRW<ZoneRoadRegistry>().ValueRW;
         }
 
-        private static void Replace(EntityManager entities, ulong id)
-        {
-            ref var registry = ref GetRegistry(entities);
-            registry.Replaced.Add(id);
-            registry.Version++;
-        }
+        private static void Replace(EntityManager entities, ulong id) => GetRegistry(entities).Replace(id);
 
         private static void Write(EntityManager entities, Entity road, NativeList<ZoneRoadPoint> points)
         {
@@ -577,32 +636,30 @@ namespace Runtime.ZoneGraphData
         private static void BindJunctions(EntityManager entities, ref Entity road)
         {
             Require(entities, ref road);
-            var ends = new NativeList<FreeEnd>(Allocator.Temp);
-            AddEnds(entities, road, ends);
+            using var ends = new NativeList<FreeEnd>(Allocator.TempJob);
+            AddEnds(entities.GetComponentData<ZoneRoad>(road), entities.GetBuffer<ZoneRoadPoint>(road, true).AsNativeArray(), ends);
             if (ends.Length == 0) return;
             float maxDistance = math.max(GetSettings(entities.World).SnapDistance, 0.25f); // also when snapping is off
-            using var query = new EntityQueryBuilder(Allocator.Temp).WithAll<ZoneJunctionEntry, ZoneRoad>().Build(entities);
-            using var junctions = query.ToEntityArray(Allocator.Temp);
-            var replaced = GetRegistry(entities).Replaced;
-            var toBind = new NativeList<Entity>(Allocator.Temp);
-            foreach (var junction in junctions)
-            {
-                foreach (var entry in entities.GetBuffer<ZoneJunctionEntry>(junction, true).AsNativeArray())
-                {
-                    if (entry.RoadId != 0 || FindEnd(entry, ends, maxDistance) < 0) continue;
-                    if (entities.HasComponent<ZoneRuntimeRoad>(junction) || !replaced.Contains(entities.GetComponentData<ZoneRoad>(junction).Id)) toBind.Add(junction);
-                    break;
-                }
-            }
+            using var toBind = FindJunctions(entities, 0, ends, maxDistance);
             if (toBind.Length == 0) return;
 
-            ends.Clear();
-            using var roadQuery = new EntityQueryBuilder(Allocator.Temp).WithAll<ZoneRoad, ZoneRoadPoint>().Build(entities);
-            using var roads = roadQuery.ToEntityArray(Allocator.Temp);
-            foreach (var other in roads)
+            using var openEntries = new NativeList<float3>(Allocator.TempJob);
+            foreach (var junction in toBind)
             {
-                if (entities.HasComponent<ZoneRuntimeRoad>(other) || !replaced.Contains(entities.GetComponentData<ZoneRoad>(other).Id)) AddEnds(entities, other, ends);
+                foreach (var entry in entities.GetBuffer<ZoneJunctionEntry>(junction, true))
+                {
+                    if (entry.RoadId == 0) openEntries.Add(entry.Position);
+                }
             }
+            ends.Clear();
+            entities.CompleteDependencyBeforeRO<ZoneRoadPoint>();
+            using var query = new EntityQueryBuilder(Allocator.Temp).WithAll<ZoneRoad, ZoneRoadPoint>().Build(entities);
+            new FindEndsJob
+            {
+                RoadHandle = entities.GetComponentTypeHandle<ZoneRoad>(true), PointHandle = entities.GetBufferTypeHandle<ZoneRoadPoint>(true),
+                RuntimeHandle = entities.GetComponentTypeHandle<ZoneRuntimeRoad>(true), Replaced = GetRegistry(entities).Replaced,
+                Near = openEntries, MaxDistance = maxDistance, Result = ends,
+            }.Run(query);
             foreach (var junction in toBind)
             {
                 var entries = entities.GetBuffer<ZoneJunctionEntry>(TakeOver(entities, junction)).AsNativeArray();
@@ -618,10 +675,43 @@ namespace Runtime.ZoneGraphData
             }
         }
 
-        private static void AddEnds(EntityManager entities, Entity road, NativeList<FreeEnd> ends)
+        /* The ends of all roads near the given places. A map may have a hundred thousand roads. */
+        [BurstCompile]
+        private struct FindEndsJob : IJobChunk
         {
-            var data = entities.GetComponentData<ZoneRoad>(road);
-            var points = entities.GetBuffer<ZoneRoadPoint>(road, true).AsNativeArray();
+            [ReadOnly] public ComponentTypeHandle<ZoneRoad> RoadHandle;
+            [ReadOnly] public BufferTypeHandle<ZoneRoadPoint> PointHandle;
+            [ReadOnly] public ComponentTypeHandle<ZoneRuntimeRoad> RuntimeHandle;
+            [ReadOnly] public NativeHashSet<ulong> Replaced;
+            [ReadOnly] public NativeList<float3> Near;
+            public float MaxDistance;
+            public NativeList<FreeEnd> Result;
+
+            public void Execute(in ArchetypeChunk chunk, int unfilteredChunkIndex, bool useEnabledMask, in v128 chunkEnabledMask)
+            {
+                var roads = chunk.GetNativeArray(ref RoadHandle);
+                var points = chunk.GetBufferAccessor(ref PointHandle);
+                bool isRuntime = chunk.Has(ref RuntimeHandle);
+                for (int i = 0; i < chunk.Count; i++)
+                {
+                    var own = points[i].AsNativeArray();
+                    if (own.Length < 2 || (!IsNear(own[0].Position) && !IsNear(own[own.Length - 1].Position))) continue;
+                    if (isRuntime || !Replaced.Contains(roads[i].Id)) AddEnds(roads[i], own, Result);
+                }
+            }
+
+            private bool IsNear(float3 position)
+            {
+                foreach (var place in Near)
+                {
+                    if (math.distance(place, position) < MaxDistance) return true;
+                }
+                return false;
+            }
+        }
+
+        private static void AddEnds(in ZoneRoad data, NativeArray<ZoneRoadPoint> points, NativeList<FreeEnd> ends)
+        {
             if (data.Type != ZoneShapeType.Spline || data.IsClosed || points.Length < 2) return;
             for (int end = 0; end < 2; end++)
             {
@@ -779,8 +869,8 @@ namespace Runtime.ZoneGraphData
         private static void Retarget(EntityManager entities, ZoneRoadEnd from, ZoneRoadEnd to)
         {
             ulong fromId = entities.GetComponentData<ZoneRoad>(from.Road).Id, toId = entities.GetComponentData<ZoneRoad>(to.Road).Id;
-            using var query = new EntityQueryBuilder(Allocator.Temp).WithAll<ZoneJunctionEntry>().Build(entities);
-            using var junctions = query.ToEntityArray(Allocator.Temp);
+            using var none = new NativeList<FreeEnd>(Allocator.TempJob);
+            using var junctions = FindJunctions(entities, fromId, none, 0f);
             foreach (var junction in junctions)
             {
                 var entries = entities.GetBuffer<ZoneJunctionEntry>(junction, true).AsNativeArray();

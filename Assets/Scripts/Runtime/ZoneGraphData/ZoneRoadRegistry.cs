@@ -14,15 +14,32 @@ namespace Runtime.ZoneGraphData
         public NativeHashSet<ulong> Replaced;
         /* Copies, so that roads do not depend on the blobs of a scene. Kept until the world ends. */
         public NativeList<BlobAssetReference<LaneProfileBlobAsset>> Profiles;
-        /* Counts changes of Replaced. */
-        public uint Version;
+        /* Ids added to Replaced since the last build. */
+        internal NativeList<ulong> NewlyReplaced;
+        /* Counts changes of Replaced, and those after which it may contain fewer ids. */
+        public uint Version, Resets;
 
         internal ZoneRoadRegistry(Allocator allocator)
         {
             LastId = 0;
             Replaced = new NativeHashSet<ulong>(16, allocator);
             Profiles = new NativeList<BlobAssetReference<LaneProfileBlobAsset>>(allocator);
-            Version = 0;
+            NewlyReplaced = new NativeList<ulong>(allocator);
+            Version = Resets = 0;
+        }
+
+        internal void Replace(ulong id)
+        {
+            if (Replaced.Add(id)) NewlyReplaced.Add(id);
+            Version++;
+        }
+
+        internal void ResetReplaced(ulong[] ids)
+        {
+            Replaced.Clear();
+            foreach (ulong id in ids) Replaced.Add(id);
+            Version++;
+            Resets++;
         }
 
         internal void Dispose()
@@ -30,6 +47,7 @@ namespace Runtime.ZoneGraphData
             foreach (var profile in Profiles) profile.Dispose();
             Profiles.Dispose();
             Replaced.Dispose();
+            NewlyReplaced.Dispose();
         }
 
         /* The registry's own copy of a profile. */

@@ -37,8 +37,8 @@ namespace Runtime.ZoneGraphNavigationSystems
         [BurstCompile]
         public void OnUpdate(ref SystemState state)
         {
-            var storage = SystemAPI.GetSingleton<ZoneGraphDataSource>().Storage;
-            if (!storage.IsCreated)
+            var graph = SystemAPI.GetSingleton<ZoneGraphDataSource>().Graph;
+            if (!graph.IsCreated)
             {
                 return;
             }
@@ -49,7 +49,7 @@ namespace Runtime.ZoneGraphNavigationSystems
             state.Dependency = new FollowPathJob
             {
                 DeltaTime = SystemAPI.Time.DeltaTime,
-                Storage = storage,
+                Graph = graph,
                 LaneChangedSignal = _laneChangedLookup,
                 PathDoneSignal = _pathDoneLookup,
             }.ScheduleParallel(state.Dependency);
@@ -59,7 +59,7 @@ namespace Runtime.ZoneGraphNavigationSystems
         private partial struct FollowPathJob : IJobEntity
         {
             public float DeltaTime;
-            public BlobAssetReference<ZoneGraphStorage> Storage;
+            public ZoneGraph Graph;
 
             // Only the enabled bit of the iterated entity is written; enabled bits are updated atomically, so writing them
             // from a parallel job is safe as long as every entity is written by one thread.
@@ -137,10 +137,9 @@ namespace Runtime.ZoneGraphNavigationSystems
                 laneLocation.DistanceAlongLane = shortPath.TargetDistanceAlongLane;
 
                 // a next lane of an older graph is ignored, the agent then plans again from where it is
-                ref var storage = ref Storage.Value;
-                if (storage.Contains(shortPath.NextLaneHandle))
+                if (Graph.Contains(shortPath.NextLaneHandle))
                 {
-                    ZoneGraphQuery.GetLaneLength(ref storage, (uint)shortPath.NextLaneHandle.Index, out var nextLaneLength);
+                    ZoneGraphQuery.GetLaneLength(ref Graph.GetStorage(shortPath.NextLaneHandle), (uint)shortPath.NextLaneHandle.Index, out var nextLaneLength);
                     laneLocation.LaneHandle = shortPath.NextLaneHandle;
                     // outgoing lanes and opposite adjacent (U-turn) lanes both start next to our end point
                     laneLocation.DistanceAlongLane = 0.0f;

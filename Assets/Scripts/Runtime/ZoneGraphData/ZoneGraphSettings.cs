@@ -19,6 +19,9 @@ namespace Runtime.ZoneGraphData
         [Tooltip("Lanes are linked when they share one of these tags. Lanes without any of them are linked with every lane.")]
         [SerializeField] private ZoneGraphTagMask _laneConnectionMask = ZoneGraphTagMask.All;
 
+        [Tooltip("An edit rebuilds the regions it touches. Side length of a region (m). 0 = one region for the whole map.")]
+        [SerializeField, Min(0f)] private float _regionSize = ZoneGraphBuildSettings.DefaultRegionSize;
+
         [Header("Snapping of road ends")]
         [Tooltip("Road ends and junction entries closer than this move onto each other (m). 0 turns snapping off.")]
         [SerializeField, Range(0f, 5f)] private float _snapDistance = 0.25f;
@@ -74,6 +77,7 @@ namespace Runtime.ZoneGraphData
 
         public ZoneGraphBuildSettings ToComponent() => new ZoneGraphBuildSettings
         {
+            RegionSize = _regionSize,
             SnapDistance = _snapDistance,
             SnapAngle = _snapAngle,
             LaneConnectionAngle = _laneConnectionAngle,
@@ -117,12 +121,15 @@ namespace Runtime.ZoneGraphData
         /* Hand-drawn junction paths are not snapped: their lanes are linked over larger gaps. */
         public const float HandDrawnTolerance = 0.2f;
 
+        public const float DefaultRegionSize = 128f;
+
         /* Only tells several loaded settings apart. */
         public ulong SourceId;
         public float ConnectionTolerance;
         public float LaneSimplificationTolerance;
         public float TessellationTolerance;
         public ZoneGraphTagMask LaneConnectionMask;
+        public float RegionSize;
         public float SnapDistance, SnapAngle;
         public float LaneConnectionAngle, TurnThresholdAngle;
         public FixedList512Bytes<ZoneRoutingRule> RoutingRules;
@@ -147,17 +154,20 @@ namespace Runtime.ZoneGraphData
             LaneSimplificationTolerance = 0.05f,
             TessellationTolerance = 0.002f,
             LaneConnectionMask = new ZoneGraphTagMask(uint.MaxValue),
+            RegionSize = DefaultRegionSize,
             SnapDistance = 0.25f,
             SnapAngle = 10f,
             LaneConnectionAngle = 120f,
             TurnThresholdAngle = 5f,
         };
 
-        public bool Equals(in ZoneGraphBuildSettings other) =>
-            SourceId == other.SourceId && ConnectionTolerance == other.ConnectionTolerance
-            && LaneSimplificationTolerance == other.LaneSimplificationTolerance && TessellationTolerance == other.TessellationTolerance
-            && LaneConnectionMask.Mask == other.LaneConnectionMask.Mask && SnapDistance == other.SnapDistance && SnapAngle == other.SnapAngle
-            && LaneConnectionAngle == other.LaneConnectionAngle && TurnThresholdAngle == other.TurnThresholdAngle && math.all(HashRules() == other.HashRules());
+        /* Whether both give the same graph. By bits: a value that is not a number would never equal itself, and the graph be rebuilt for ever. */
+        public readonly bool Equals(in ZoneGraphBuildSettings other) =>
+            LaneConnectionMask.Mask == other.LaneConnectionMask.Mask && math.all(GetDistances() == other.GetDistances())
+            && math.all(GetAngles() == other.GetAngles()) && math.all(HashRules() == other.HashRules());
+
+        private readonly uint4 GetDistances() => math.asuint(new float4(RegionSize, ConnectionTolerance, LaneSimplificationTolerance, TessellationTolerance));
+        private readonly uint4 GetAngles() => math.asuint(new float4(SnapDistance, SnapAngle, LaneConnectionAngle, TurnThresholdAngle));
 
         private readonly uint2 HashRules()
         {
