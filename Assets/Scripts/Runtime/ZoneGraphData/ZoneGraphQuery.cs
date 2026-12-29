@@ -46,81 +46,6 @@ namespace Runtime.ZoneGraphData
             return true;
         }
         
-        /*Nearest point on one specific lane within sqrt(rangeSqr) of center. Returns true when found.
-          Used inside follow path system, when data on entities must be replenished.*/
-        public static bool FindNearestLocationOnLane(ref ZoneGraphStorage storage, ZoneGraphLaneHandle laneHandle,
-            float3 center, float rangeSqr, out ZoneGraphLaneLocation outLaneLocation, out float outDistanceSqr)
-        {
-            //todo ensure storage and handle - it may be handled differently in dots? there are ready solutions for it?
-            //check if storage is created etc
-            
-            var lane = storage.Lanes[laneHandle.Index];
-
-            float nearestDistanceSqr = rangeSqr;
-            int nearestLaneSegment = 0;
-            float nearestLaneSegmentT = 0.0f;
-            float3 nearestLanePosition = float3.zero;
-            bool result = false;
-        
-            for (int i = lane.PointsBegin; i < lane.PointsEnd - 1; i++)
-            {
-                float3 segStart = storage.LanePoints[i];
-                float3 segEnd = storage.LanePoints[i + 1];
-                
-                // ClosestTimeOnSegment finds the parametric t (0 to 1) on the segment closest to the point
-                float segT = ClosestTimeOnSegment(center, segStart, segEnd);
-                float3 closestPt = math.lerp(segStart, segEnd, segT);
-                float distSqr = math.distancesq(center, closestPt);
-                
-                if (distSqr < nearestDistanceSqr)
-                {
-                    nearestDistanceSqr = distSqr;
-                    nearestLaneSegment = i;
-                    nearestLaneSegmentT = segT;
-                    nearestLanePosition = closestPt;
-                    result = true;
-                }
-            }
-        
-            if (result)
-            {
-                outLaneLocation = new ZoneGraphLaneLocation
-                {
-                    LaneHandle = new ZoneGraphLaneHandle(
-                        laneHandle.Index, storage.DataHandle
-                    ),
-                    LaneSegment = nearestLaneSegment,
-                    DistanceAlongLane = math.lerp(
-                        storage.LanePointProgressions[nearestLaneSegment],
-                        storage.LanePointProgressions[nearestLaneSegment + 1],
-                        nearestLaneSegmentT),
-                    Position = nearestLanePosition,
-                    Direction = math.normalizesafe(
-                        storage.LanePoints[nearestLaneSegment + 1] - 
-                        storage.LanePoints[nearestLaneSegment]),
-                    Tangent = math.normalizesafe(
-                        math.lerp(
-                            storage.LaneTangentVectors[nearestLaneSegment],
-                            storage.LaneTangentVectors[nearestLaneSegment + 1],
-                            nearestLaneSegmentT)),
-                    Up = math.normalizesafe(
-                        math.lerp(
-                            storage.LaneUpVectors[nearestLaneSegment],
-                            storage.LaneUpVectors[nearestLaneSegment + 1],
-                            nearestLaneSegmentT))
-                };
-                outDistanceSqr = nearestDistanceSqr;
-            }
-            else
-            {
-                outLaneLocation = default;
-                outLaneLocation.Reset();
-                outDistanceSqr = 0.0f;
-            }
-            // was "return false" unconditionally, so callers could never detect success
-            return result;
-        }
-        
         /*Global index of the segment start point that contains the given distance along the lane (clamped to the lane).*/
         public static bool CalculateLaneSegmentIndexAtDistance(ref ZoneGraphStorage storage, int laneIndex, float distance, out int outSegmentIndex)
         {
@@ -233,90 +158,129 @@ namespace Runtime.ZoneGraphData
             return false;
         }
         
-        public struct ZoneGraphQueryResult
+        /* Which lanes FindNearestLane may return. */
+        public struct LaneSearch
         {
-            public float NearestDistanceSqr;
-            public int NearestLaneIdx;
-            public int NearestLaneSegment;
-            public float NearestLaneSegmentT;
-            public float3 NearestLanePosition;
-            public bool bValid;
+            /* The nearest point of the lane must lie in this box and closer than its corner. */
+            public AABB Bounds;
+            public ZoneGraphTagFilter Filter;
+            /* The lane must be of the same kind as a lane with these own tags, by the rule for links between lanes. 0 = any kind. */
+            public ZoneGraphTagMask OwnTags;
+            /* The lane must run at most 60 degrees away from this direction. Zero = any direction. */
+            public float3 Direction;
         }
-        
-        /*Brute force search over all lanes passing the tag filter for the point closest to bounds.Center that lies inside
-          bounds. todo: use a BV tree / hash grid over zone bounds instead of iterating all zones.*/
-        public static bool FindNearestLane(ref ZoneGraphStorage storage, AABB bounds, ZoneGraphTagFilter tagFilter, ref ZoneGraphLaneLocation outLaneLocation, ref float outDistanceSqr)
-        {
-            // Initialize the result struct
-            var result = new ZoneGraphQueryResult
-            {
-                NearestDistanceSqr = math.lengthsq(bounds.Extents), // Initial guess of max distance
-                bValid = false
-            };
-    
-            var center = bounds.Center;
-    
-            // Example: Iterate through zones and lanes (this would need to be replaced with actual entity data)
-            // index loop instead of Zones.ToArray(): no managed allocation per query and usable from Burst
-            for (int zoneIdx = 0; zoneIdx < storage.Zones.Length; zoneIdx++)
-            {
-                ref var zone = ref storage.Zones[zoneIdx];
-                for (int laneIdx = zone.LanesBegin; laneIdx < zone.LanesEnd; laneIdx++)
-                {
-                    ZoneLaneData lane = storage.Lanes[laneIdx];
-                    if (tagFilter.Pass(lane.Tags)) // Apply tag filter
-                    {
-                        for (int i = lane.PointsBegin; i < lane.PointsEnd - 1; i++)
-                        {
-                            var segStart = storage.LanePoints[i];
-                            var segEnd = storage.LanePoints[i + 1];
-                            float segT = ClosestTimeOnSegment(center, segStart, segEnd); // Find closest point on the segment
-                            float3 closestPt = math.lerp(segStart, segEnd, segT);
-    
-                            if (bounds.Contains(closestPt)) // Check if the point is inside the bounds
-                            {
-                                float distSqr = math.lengthsq(center - closestPt);
-                                if (distSqr < result.NearestDistanceSqr)
-                                {
-                                    result.NearestDistanceSqr = distSqr;
-                                    result.NearestLaneIdx = laneIdx;
-                                    result.NearestLaneSegment = i;
-                                    result.NearestLaneSegmentT = segT;
-                                    result.NearestLanePosition = closestPt;
-                                    result.bValid = true;
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-    
-            if (result.bValid)
-            {
-                // Populate outLaneLocation based on result
-                outLaneLocation.LaneHandle.DataHandle = storage.DataHandle;
-                outLaneLocation.LaneHandle.Index = result.NearestLaneIdx;
-                outLaneLocation.LaneSegment = result.NearestLaneSegment;
-                outLaneLocation.DistanceAlongLane = math.lerp(storage.LanePointProgressions[result.NearestLaneSegment],
-                                                               storage.LanePointProgressions[result.NearestLaneSegment + 1],
-                                                               result.NearestLaneSegmentT);
-                outLaneLocation.Position = result.NearestLanePosition;
-                outLaneLocation.Direction = math.normalizesafe(storage.LanePoints[result.NearestLaneSegment + 1] - storage.LanePoints[result.NearestLaneSegment]);
-                outLaneLocation.Tangent = math.normalizesafe(math.lerp(storage.LaneTangentVectors[result.NearestLaneSegment],
-                                                                    storage.LaneTangentVectors[result.NearestLaneSegment + 1],
-                                                                    result.NearestLaneSegmentT));
-                outLaneLocation.Up = math.normalizesafe(math.lerp(storage.LaneUpVectors[result.NearestLaneSegment],
-                                                               storage.LaneUpVectors[result.NearestLaneSegment + 1],
-                                                               result.NearestLaneSegmentT));
-                outDistanceSqr = result.NearestDistanceSqr;
-            }
-            else
-            {
-                outLaneLocation.Reset();
-                outDistanceSqr = 0f;
-            }
 
-            return result.bValid;
+        /*Point nearest to bounds.Center on any lane that passes the tag filter.*/
+        public static bool FindNearestLane(ref ZoneGraphStorage storage, AABB bounds, ZoneGraphTagFilter tagFilter, ref ZoneGraphLaneLocation outLaneLocation, ref float outDistanceSqr) =>
+            FindNearestLane(ref storage, new LaneSearch { Bounds = bounds, Filter = tagFilter }, out outLaneLocation, out outDistanceSqr);
+
+        /*Of lanes at exactly the same distance, which is common where lanes meet, the one with the lowest index wins.*/
+        public static bool FindNearestLane(ref ZoneGraphStorage storage, in LaneSearch search, out ZoneGraphLaneLocation outLaneLocation, out float outDistanceSqr)
+        {
+            var nearest = Nearest.None(search);
+            float3 min = search.Bounds.Min, max = search.Bounds.Max, center = search.Bounds.Center;
+            for (int i = 0; i < storage.ZoneTree.Length;)
+            {
+                ref var node = ref storage.ZoneTree[i];
+                bool overlaps = math.all(node.Min <= max & node.Max >= min)
+                                && math.distancesq(center, math.clamp(center, node.Min, node.Max)) <= nearest.DistanceSqr;
+                if (overlaps && node.Zone >= 0)
+                {
+                    ref var zone = ref storage.Zones[node.Zone];
+                    for (int lane = zone.LanesBegin; lane < zone.LanesEnd; lane++) SearchLane(ref storage, lane, search, ref nearest);
+                }
+                i = overlaps ? i + 1 : node.Skip;
+            }
+            return nearest.ToLocation(ref storage, out outLaneLocation, out outDistanceSqr);
+        }
+
+        /*The same for one lane only.*/
+        public static bool FindNearestOnLane(ref ZoneGraphStorage storage, int lane, in LaneSearch search, out ZoneGraphLaneLocation outLaneLocation, out float outDistanceSqr)
+        {
+            var nearest = Nearest.None(search);
+            SearchLane(ref storage, lane, search, ref nearest);
+            return nearest.ToLocation(ref storage, out outLaneLocation, out outDistanceSqr);
+        }
+
+        private static void SearchLane(ref ZoneGraphStorage storage, int laneIndex, in LaneSearch search, ref Nearest nearest)
+        {
+            var lane = storage.Lanes[laneIndex];
+            if (!search.Filter.Pass(lane.Tags)
+                || !ZoneShapeUtilities.AreLaneTagsCompatible(search.OwnTags, storage.LaneOwnTags[laneIndex], storage.LaneConnectionMask)) return;
+
+            bool anyDirection = math.all(search.Direction == 0.0f);
+            for (int i = lane.PointsBegin; i < lane.PointsEnd - 1; i++)
+            {
+                float3 start = storage.LanePoints[i], end = storage.LanePoints[i + 1];
+                float t = ClosestTimeOnSegment(search.Bounds.Center, start, end);
+                float3 position = math.lerp(start, end, t);
+                float distanceSqr = math.distancesq(search.Bounds.Center, position);
+                if (distanceSqr > nearest.DistanceSqr || (distanceSqr == nearest.DistanceSqr && (nearest.Lane < 0 || nearest.Lane <= laneIndex))
+                    || !search.Bounds.Contains(position)) continue;
+                if (!anyDirection && math.dot(math.normalizesafe(end - start), search.Direction) <= 0.5f) continue;
+                nearest = new Nearest { DistanceSqr = distanceSqr, Lane = laneIndex, Segment = i, T = t, Position = position };
+            }
+        }
+
+        private struct Nearest
+        {
+            public float DistanceSqr;
+            public int Lane, Segment;
+            public float T;
+            public float3 Position;
+
+            public static Nearest None(in LaneSearch search) => new Nearest { DistanceSqr = math.lengthsq(search.Bounds.Extents), Lane = -1 };
+
+            public readonly bool ToLocation(ref ZoneGraphStorage storage, out ZoneGraphLaneLocation location, out float distanceSqr)
+            {
+                location = default;
+                location.Reset();
+                distanceSqr = 0f;
+                if (Lane < 0) return false;
+                distanceSqr = DistanceSqr;
+                location = new ZoneGraphLaneLocation
+                {
+                    LaneHandle = new ZoneGraphLaneHandle(Lane, storage.DataHandle),
+                    LaneSegment = Segment,
+                    DistanceAlongLane = math.lerp(storage.LanePointProgressions[Segment], storage.LanePointProgressions[Segment + 1], T),
+                    Position = Position,
+                    Direction = math.normalizesafe(storage.LanePoints[Segment + 1] - storage.LanePoints[Segment]),
+                    Tangent = math.normalizesafe(math.lerp(storage.LaneTangentVectors[Segment], storage.LaneTangentVectors[Segment + 1], T)),
+                    Up = math.normalizesafe(math.lerp(storage.LaneUpVectors[Segment], storage.LaneUpVectors[Segment + 1], T)),
+                };
+                return true;
+            }
+        }
+
+        /*Index of the lane with this key, or -1. Zones are sorted by road id and have few lanes.*/
+        public static int FindLane(ref ZoneGraphStorage storage, in LaneKey key)
+        {
+            int low = 0, high = storage.Zones.Length - 1;
+            while (low <= high)
+            {
+                int middle = (low + high) >> 1;
+                ref var zone = ref storage.Zones[middle];
+                if (zone.RoadId == key.Road)
+                {
+                    for (int lane = zone.LanesBegin; lane < zone.LanesEnd; lane++)
+                    {
+                        if (storage.LaneKeys[lane].Equals(key)) return lane;
+                    }
+                    return -1;
+                }
+                if (zone.RoadId < key.Road) low = middle + 1; else high = middle - 1;
+            }
+            return -1;
+        }
+
+        public static bool HasLink(ref ZoneGraphStorage storage, int fromLane, int toLane, ZoneLaneLinkType type)
+        {
+            var lane = storage.Lanes[fromLane];
+            for (int i = lane.LinksBegin; i < lane.LinksEnd; i++)
+            {
+                if (storage.LaneLinks[i].DestinationLaneIndex == toLane && storage.LaneLinks[i].Type == type) return true;
+            }
+            return false;
         }
     }
 }

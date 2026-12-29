@@ -3,7 +3,8 @@ using System;
 namespace Runtime.ZoneGraphData
 {
     /* Identifies one ZoneGraphStorage (Unreal supports one storage per streamed level). Generation 0 means invalid.
-       ZoneGraphBuildSystem builds a single storage (index 0) and raises the generation with every build. */
+       ZoneGraphBuildSystem builds a single storage (index 0) and raises the
+       generation with every build. */
     public struct ZoneGraphDataHandle : IEquatable<ZoneGraphDataHandle>
     {
         public static readonly uint InvalidGeneration = 0;

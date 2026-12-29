@@ -58,28 +58,25 @@ namespace Runtime.ZoneGraphData
             return dropped;
         }
 
-        /* Equal content gives an equal hash. Call after SortAndRemoveDuplicates; field by field, because structs contain padding. */
-        public uint2 ContentHash()
+        /* Equal content and settings give an equal hash. Field by field, because structs contain padding. */
+        public readonly uint2 Hash(int roadIndex, in ZoneGraphBuildSettings settings)
         {
+            var road = Roads[roadIndex];
             var hash = new xxHash3.StreamingState(isHash64: true);
-            hash.Update(Roads.Length);
-            foreach (var road in Roads)
+            hash.Update(new float3(settings.ConnectionTolerance, settings.LaneSimplificationTolerance, settings.TessellationTolerance));
+            hash.Update(settings.LaneConnectionMask.Mask);
+            hash.Update(new uint4((uint)road.Id, (uint)(road.Id >> 32), (uint)road.Type | (road.IsClosed ? 256u : 0u), road.Tags.Mask));
+            hash.Update(new int2(road.PointsEnd - road.PointsBegin, road.LanesEnd - road.LanesBegin));
+            for (int i = road.PointsBegin; i < road.PointsEnd; i++)
             {
-                hash.Update(new uint4((uint)road.Id, (uint)(road.Id >> 32), (uint)road.Type | (road.IsClosed ? 256u : 0u), road.Tags.Mask));
-                hash.Update(new uint4((uint)(road.PointsEnd - road.PointsBegin), (uint)(road.LanesEnd - road.LanesBegin), 0, 0));
-                for (int i = road.PointsBegin; i < road.PointsEnd; i++)
-                {
-                    var point = Points[i];
-                    hash.Update(new uint4(math.asuint(point.Position), point.Id));
-                    hash.Update(new uint4(math.asuint(point.HandleIn), point.Path));
-                    hash.Update(new uint4(math.asuint(point.HandleOut), 0));
-                    hash.Update(new uint4(math.asuint(point.Up), 0));
-                }
-                for (int i = road.LanesBegin; i < road.LanesEnd; i++)
-                {
-                    var lane = Lanes[i];
-                    hash.Update(new uint4(math.asuint(lane._width), (uint)lane._direction, lane._tags.Mask, lane._id));
-                }
+                var point = Points[i];
+                hash.Update(new float3x4(point.Position, point.HandleIn, point.HandleOut, point.Up));
+                hash.Update(new uint2(point.Id, point.Path));
+            }
+            for (int i = road.LanesBegin; i < road.LanesEnd; i++)
+            {
+                var lane = Lanes[i];
+                hash.Update(new uint4(math.asuint(lane._width), (uint)lane._direction, lane._tags.Mask, lane._id));
             }
             return hash.DigestHash64();
         }

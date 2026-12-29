@@ -45,7 +45,7 @@ namespace ZoneGraphTests
         {
             get
             {
-                World.GetOrCreateSystem<ZoneGraphBuildSystem>().Update(World.Unmanaged); // as the game and the editor world do
+                ZoneGraphBuildSystem.CompleteBuild(World);
                 using var query = new EntityQueryBuilder(Unity.Collections.Allocator.Temp).WithAll<ZoneGraphDataSource>().WithOptions(EntityQueryOptions.IncludeSystems).Build(World.EntityManager);
                 return query.GetSingleton<ZoneGraphDataSource>().Storage;
             }

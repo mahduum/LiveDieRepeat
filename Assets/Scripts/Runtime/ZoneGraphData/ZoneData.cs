@@ -171,7 +171,7 @@ namespace Runtime.ZoneGraphData
      from ZoneGraphData actor, there is one structure per lane and it has dist updated.
      we put in the advance distance and interpolate the existing progressions.
      - `CalculateLocationAlongLane` for debug
-     - `FindNearestLocationOnLane` for follow path system `UMassZoneGraphPathFollowProcessor`
+     - `FindNearestOnLane` for follow path system `UMassZoneGraphPathFollowProcessor`
      with chunk filter `FMassSimulationVariableTickChunkFragment::ShouldTickChunkThisFrame`
      it writes data to it when we are finished with short or cached path.*/
     /* A point on a lane: which lane, which segment (global lane point index of the segment start) and how far along the lane. */

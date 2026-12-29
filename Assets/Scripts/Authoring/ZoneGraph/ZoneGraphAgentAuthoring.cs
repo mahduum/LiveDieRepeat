@@ -53,6 +53,8 @@ namespace Runtime.ZoneGraphAgents
                 SetComponentEnabled<CurrentLaneChangedSignal>(entity, false);
                 AddComponent<FollowPointPathDoneSignal>(entity);
                 SetComponentEnabled<FollowPointPathDoneSignal>(entity, false);
+                AddComponent<LaneLost>(entity);
+                SetComponentEnabled<LaneLost>(entity, false);
             }
         }
     }

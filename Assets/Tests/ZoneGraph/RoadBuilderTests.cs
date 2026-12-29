@@ -232,10 +232,9 @@ namespace ZoneGraphTests
             using var world = new World("road test");
             using var builder = new ZoneGraphTestBuilder();
             var entities = world.EntityManager;
-            var system = world.GetOrCreateSystem<ZoneGraphBuildSystem>();
             BlobAssetReference<ZoneGraphStorage> Graph()
             {
-                system.Update(world.Unmanaged);
+                ZoneGraphBuildSystem.CompleteBuild(world);
                 using var query = new EntityQueryBuilder(Allocator.Temp).WithAll<ZoneGraphDataSource>().WithOptions(EntityQueryOptions.IncludeSystems).Build(entities);
                 return query.GetSingleton<ZoneGraphDataSource>().Storage;
             }
@@ -323,7 +322,7 @@ namespace ZoneGraphTests
             AddRoadEntity(world.EntityManager, builder, 5, new float3(0, 0, 0), new float3(0, 0, 10));
             AddRoadEntity(world.EntityManager, builder, 5, new float3(0, 0, 0), new float3(0, 0, 10));
             LogAssert.Expect(LogType.Error, new System.Text.RegularExpressions.Regex("same id"));
-            world.GetOrCreateSystem<ZoneGraphBuildSystem>().Update(world.Unmanaged);
+            ZoneGraphBuildSystem.CompleteBuild(world);
             using var query = new EntityQueryBuilder(Allocator.Temp).WithAll<ZoneGraphDataSource>().WithOptions(EntityQueryOptions.IncludeSystems).Build(world.EntityManager);
             Assert.AreEqual(1, query.GetSingleton<ZoneGraphDataSource>().Storage.Value.Zones.Length);
         }
@@ -346,6 +345,7 @@ namespace ZoneGraphTests
             for (int i = 0; i < expected.Lanes.Length; i++)
             {
                 Assert.AreEqual(expected.LaneKeys[i], actual.LaneKeys[i]);
+                Assert.IsTrue(expected.LaneHashes[i] == actual.LaneHashes[i] && expected.LaneOwnTags[i] == actual.LaneOwnTags[i], $"lane {i}");
                 var (a, b) = (expected.Lanes[i], actual.Lanes[i]);
                 Assert.IsTrue(a.PointsBegin == b.PointsBegin && a.PointsEnd == b.PointsEnd && a.LinksBegin == b.LinksBegin && a.LinksEnd == b.LinksEnd
                               && a.ZoneIndex == b.ZoneIndex && a.Width == b.Width && a.Tags == b.Tags, $"lane {i}");

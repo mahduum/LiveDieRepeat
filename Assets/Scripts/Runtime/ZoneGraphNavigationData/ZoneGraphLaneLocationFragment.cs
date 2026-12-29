@@ -71,6 +71,25 @@ namespace Runtime.ZoneGraphNavigationData
 	
         /** Cached lane length, used for clamping and testing if at end of lane. */
         public float LaneLength;
+
+        public readonly bool IsAtLaneEnd => LaneLength - DistanceAlongLane <= 0.01f;
+
+        public void Set(ref ZoneGraphStorage storage, in ZoneGraphLaneLocation location)
+        {
+            LaneHandle = location.LaneHandle;
+            DistanceAlongLane = location.DistanceAlongLane;
+            ZoneGraphQuery.GetLaneLength(ref storage, (uint)location.LaneHandle.Index, out LaneLength);
+        }
+    }
+
+    /* Agent component, enabled when the agent's lane was removed and no lane of the same kind and direction is near. The agent
+       stands still and takes the first such lane that appears. Gameplay can react to it, for example move the agent, or
+       disable it to let the agent use any lane its filter allows. */
+    public struct LaneLost : IComponentData, IEnableableComponent
+    {
+        /* Own tags of the lost lane, and its direction where the agent was. */
+        public ZoneGraphTagMask OwnTags;
+        public float3 Direction;
     }
     
     //todo cached lane and functions
@@ -84,7 +103,8 @@ namespace Runtime.ZoneGraphNavigationData
 
         public float LaneLength;
         public Int16Real LaneWidth;
-        /* Total width of adjacent lanes to the left / right (free space the agent could use for avoidance). */
+        /* Total width of adjacent lanes to the left / right (free space the agent could use for avoidance).
+           Not updated when only the neighbours change: whoever starts to use this must reset the cache in ZoneGraphPublishSystem. */
         public Int16Real LaneLeftSpace;
         public Int16Real LaneRightSpace;
         /* Incremented every time the cache is rebuilt, lets users detect that their indices into the cache are stale. */

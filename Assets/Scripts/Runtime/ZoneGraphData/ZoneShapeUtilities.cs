@@ -286,7 +286,7 @@ namespace Runtime.ZoneGraphData
                 }
 
                 work.Lanes.Add(lane);
-                work.LinkTags.Add(laneDesc._tags);
+                work.OwnTags.Add(laneDesc._tags);
                 work.Keys.Add(new LaneKey
                 {
                     Road = road.Id,
@@ -344,7 +344,7 @@ namespace Runtime.ZoneGraphData
 
                 for (int other = 0; other < work.Lanes.Length; other++)
                 {
-                    if (other == source || !AreLaneTagsCompatible(work.LinkTags[source], work.LinkTags[other], settings.LaneConnectionMask)) continue;
+                    if (other == source || !AreLaneTagsCompatible(work.OwnTags[source], work.OwnTags[other], settings.LaneConnectionMask)) continue;
                     float3 otherStart = work.Points[work.Lanes[other].PointsBegin], otherEnd = work.Points[work.Lanes[other].PointsEnd - 1];
                     float startSq = math.distancesq(start, otherStart), endSq = math.distancesq(end, otherEnd);
                     bool splits = startSq < toleranceSq, merges = endSq < toleranceSq;

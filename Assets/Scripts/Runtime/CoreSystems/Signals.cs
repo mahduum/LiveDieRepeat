@@ -33,7 +33,8 @@ namespace Runtime.CoreSystems
     {
     }
 
-    /* Raised by ZoneGraphPathFollowSystem when an agent reached the end of its short path (Mass: FollowPointPathDone). */
+    /* Raised by ZoneGraphPathFollowSystem when an agent reached the end of its short path (Mass: FollowPointPathDone).
+       Also by ZoneGraphPublishSystem when a new graph requires a new path; that is before the receivers, so they see it in the same frame. */
     public struct FollowPointPathDoneSignal : IComponentData, IEnableableComponent
     {
     }

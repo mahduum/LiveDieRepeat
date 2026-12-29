@@ -44,6 +44,7 @@ namespace Runtime.ZoneGraphNavigationSystems
 
         /* Agents that are not on a lane yet (or whose lane belongs to another storage) look for the nearest lane. */
         [BurstCompile]
+        [WithPresent(typeof(LaneLost))]
         private partial struct SnapToLaneJob : IJobEntity
         {
             public BlobAssetReference<ZoneGraphStorage> Storage;
@@ -51,7 +52,7 @@ namespace Runtime.ZoneGraphNavigationSystems
             private void Execute(Entity entity, in LocalTransform transform, in ZoneGraphAgentSettings settings,
                 ref ZoneGraphLaneLocationFragment laneLocation, ref ZoneGraphCachedLaneFragment cachedLane,
                 ref ZoneGraphShortPath shortPath, ref FMassZoneGraphPathRequestFragment pathRequest,
-                ref ZoneGraphAgentRandom random)
+                ref ZoneGraphAgentRandom random, ref LaneLost lost, EnabledRefRW<LaneLost> isLost)
             {
                 ref var storage = ref Storage.Value;
                 if (storage.Contains(laneLocation.LaneHandle))
@@ -59,8 +60,8 @@ namespace Runtime.ZoneGraphNavigationSystems
                     return;
                 }
 
-                // Its lane belongs to an older graph. Until a lane is found the agent has neither lane nor path, so nothing reads
-                // the old indices.
+                // Its lane belongs to an older graph and was not repaired by ZoneGraphPublishSystem, e.g. because it was
+                // copied from another world. Until a lane is found the agent has neither lane nor path, so nothing reads the old indices.
                 if (laneLocation.LaneHandle.IsValid())
                 {
                     laneLocation = new ZoneGraphLaneLocationFragment { LaneHandle = ZoneGraphLaneHandle.Default };
@@ -72,18 +73,24 @@ namespace Runtime.ZoneGraphNavigationSystems
                     random.Value = Random.CreateFromIndex((uint)entity.Index);
                 }
 
-                var queryBounds = new AABB { Center = transform.Position, Extents = settings.QueryRadius };
-                var nearest = new ZoneGraphLaneLocation();
-                float distanceSqr = 0.0f;
-                if (!ZoneGraphQuery.FindNearestLane(ref storage, queryBounds, settings.LaneFilter, ref nearest, ref distanceSqr))
+                var search = new ZoneGraphQuery.LaneSearch
+                {
+                    Bounds = new AABB { Center = transform.Position, Extents = settings.QueryRadius },
+                    Filter = settings.LaneFilter,
+                };
+                if (isLost.ValueRO)
+                {
+                    // not onto the opposite lane or the pavement just because they are near
+                    search.OwnTags = lost.OwnTags;
+                    search.Direction = lost.Direction;
+                }
+                if (!ZoneGraphQuery.FindNearestLane(ref storage, search, out var nearest, out _))
                 {
                     return; // nothing in range, try again next frame
                 }
 
-                ZoneGraphQuery.GetLaneLength(ref storage, (uint)nearest.LaneHandle.Index, out var laneLength);
-                laneLocation.LaneHandle = nearest.LaneHandle;
-                laneLocation.DistanceAlongLane = nearest.DistanceAlongLane;
-                laneLocation.LaneLength = laneLength;
+                laneLocation.Set(ref storage, nearest);
+                isLost.ValueRW = false;
 
                 PlanNextPath(ref storage, transform.Position, settings, ref laneLocation, ref cachedLane, ref shortPath,
                     ref pathRequest, ref random);
@@ -159,8 +166,7 @@ namespace Runtime.ZoneGraphNavigationSystems
                 nextLinkType = picked.Type;
             }
 
-            bool isAtLaneEnd = laneLocation.LaneLength - laneLocation.DistanceAlongLane <= 0.01f;
-            if (!nextLane.IsValid() && isAtLaneEnd)
+            if (!nextLane.IsValid() && laneLocation.IsAtLaneEnd)
             {
                 shortPath.RequestStand(cachedLane, laneLocation.DistanceAlongLane, position);
                 return;
