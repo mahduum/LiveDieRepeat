@@ -1,0 +1,75 @@
+using Unity.Collections;
+using Unity.Entities;
+using Unity.Mathematics;
+
+namespace Runtime.ZoneGraphData
+{
+    /* What the game knows about its roads besides the road entities. On the entity of ZoneGraphBuildSystem, which frees it. Only for
+       ZoneGraphRoads and ZoneGraphSave. */
+    public struct ZoneRoadRegistry : IComponentData
+    {
+        /* Last id given to a road created in the game. Ids are never reused. Baked roads have the top bit set and do not count here. */
+        public ulong LastId;
+        /* Ids of baked roads that the player changed or deleted. The baked ones are ignored, also when their scene is loaded again. */
+        public NativeHashSet<ulong> Replaced;
+        /* Copies, so that roads do not depend on the blobs of a scene. Kept until the world ends. */
+        public NativeList<BlobAssetReference<LaneProfileBlobAsset>> Profiles;
+        /* Counts changes of Replaced. */
+        public uint Version;
+
+        internal ZoneRoadRegistry(Allocator allocator)
+        {
+            LastId = 0;
+            Replaced = new NativeHashSet<ulong>(16, allocator);
+            Profiles = new NativeList<BlobAssetReference<LaneProfileBlobAsset>>(allocator);
+            Version = 0;
+        }
+
+        internal void Dispose()
+        {
+            foreach (var profile in Profiles) profile.Dispose();
+            Profiles.Dispose();
+            Replaced.Dispose();
+        }
+
+        /* The registry's own copy of a profile. */
+        internal BlobAssetReference<LaneProfileBlobAsset> Own(BlobAssetReference<LaneProfileBlobAsset> profile)
+        {
+            ref var source = ref profile.Value;
+            foreach (var known in Profiles)
+            {
+                if (known == profile || IsSame(ref known.Value, ref source)) return known;
+            }
+            var copy = LaneProfileBlobAsset.Create(source.LaneDescriptions.ToArray(), source.Id);
+            Profiles.Add(copy);
+            return copy;
+        }
+
+        private static bool IsSame(ref LaneProfileBlobAsset a, ref LaneProfileBlobAsset b)
+        {
+            if (a.Id != b.Id || a.LaneDescriptions.Length != b.LaneDescriptions.Length) return false;
+            for (int i = 0; i < a.LaneDescriptions.Length; i++)
+            {
+                ref var x = ref a.LaneDescriptions[i];
+                ref var y = ref b.LaneDescriptions[i];
+                if (x._width != y._width || x._direction != y._direction || x._tags.Mask != y._tags.Mask || x._id != y._id) return false;
+            }
+            return true;
+        }
+    }
+
+    /* A road made or taken over by the game, see ZoneGraphRoads. */
+    public struct ZoneRuntimeRoad : IComponentData
+    {
+        /* Only for junctions: ids of entries are never reused, or a new road would inherit closed lanes. */
+        public int NextEntryId;
+    }
+
+    /* Singleton with the lanes that agents must not enter, on the entity of ZoneGraphPublishSystem. By permanent key, so it survives
+       rebuilds and scenes that are unloaded. Change it with ZoneGraphRoads.SetLaneClosed; jobs read it like ZoneGraphDataSource. */
+    public struct ZoneClosedLanes : IComponentData
+    {
+        public NativeHashSet<LaneKey> Keys;
+        public uint Version;
+    }
+}

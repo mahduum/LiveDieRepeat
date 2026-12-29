@@ -15,6 +15,10 @@ namespace Runtime.ZoneGraphData
             public override void Bake(ZoneGraphDataAuthoring authoring)
             {
                 DependsOn(authoring._settings);
+                if (authoring._settings != null)
+                {
+                    foreach (var profile in authoring._settings.GetProfiles()) DependsOn(profile);
+                }
                 var settings = authoring._settings != null ? authoring._settings.ToComponent() : ZoneGraphBuildSettings.Default;
                 settings.SourceId = PermanentId.Of(authoring);
                 AddComponent(GetEntity(TransformUsageFlags.None), settings);

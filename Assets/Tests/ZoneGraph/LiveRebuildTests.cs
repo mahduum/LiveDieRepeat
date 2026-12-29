@@ -133,7 +133,7 @@ namespace ZoneGraphTests
                     var data = _game.Entities.GetComponentData<ZoneRoad>(road);
                     set.Add(data.Id, data.Type, data.IsClosed, data.Tags, _game.Entities.GetBuffer<ZoneRoadPoint>(road, true).AsNativeArray(), ref data.Profile.Value);
                 }
-                set.SortAndRemoveDuplicates();
+                set.Prepare(ZoneGraphBuildSettings.Default);
                 using var expected = ZoneGraphBuilder.Build(set, ZoneGraphBuildSettings.Default, new ZoneGraphDataHandle(0, 1));
                 RoadBuilderTests.AssertSameGraph(ref expected.Value, ref _game.Graph.Value);
             }

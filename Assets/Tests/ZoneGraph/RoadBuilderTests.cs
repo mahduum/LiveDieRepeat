@@ -256,7 +256,7 @@ namespace ZoneGraphTests
             }
 
             var settings = ZoneGraphBuildSettings.Default;
-            settings.ConnectionTolerance = 0.05f;
+            settings.SnapDistance = 0.05f;
             var settingsEntity = entities.CreateEntity(typeof(ZoneGraphBuildSettings));
             entities.SetComponentData(settingsEntity, settings);
             Assert.AreEqual(0, GraphBaselineTests.Links(ref Graph().Value, 2, ZoneLaneLinkType.Outgoing).Count, "settings are ignored");

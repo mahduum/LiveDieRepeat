@@ -1,5 +1,6 @@
 using System;
 using Data;
+using Unity.Collections;
 using Unity.Entities;
 using Unity.Mathematics;
 
@@ -8,13 +9,17 @@ namespace Runtime
     public enum ZoneShapeType
     {
         Spline,
-        Polygon
+        /* Junction with hand-drawn paths. */
+        Polygon,
+        /* Junction whose lanes are found from its entries, see ZoneJunctionBuilder. */
+        Junction
     }
 }
 
 namespace Runtime.ZoneGraphData
 {
-    /* One road or hand-drawn junction as it is baked and saved: control points (ZoneRoadPoint buffer), lane profile and tags.
+    /* One road or junction as it is baked and saved: control points (ZoneRoadPoint buffer), lane profile and tags. Junctions without
+       hand-drawn paths have an empty point buffer, no profile and a ZoneJunctionEntry buffer instead.
        Lanes are never baked, ZoneGraphBuildSystem builds them in the editor and in the game with the same jobs. */
     public struct ZoneRoad : IComponentData
     {
@@ -44,15 +49,68 @@ namespace Runtime.ZoneGraphData
         public ushort Path;
     }
 
+    /* Rules for the lanes that start at an entry (Unreal: EZoneShapeLaneConnectionRestrictions, same values). */
+    [Flags]
+    public enum ZoneLaneRestrictions : byte
+    {
+        None = 0,
+        NoLeftTurn = 1,
+        NoRightTurn = 2,
+        /* All lanes lead to the main destination, but only one to each of the others. */
+        OneLanePerDestination = 4,
+        MergeLanesToOneDestinationLane = 8,
+    }
+
+    /* A place where a road meets a junction. The order in the buffer does not matter. */
+    [InternalBufferCapacity(0)]
+    public struct ZoneJunctionEntry : IBufferElementData
+    {
+        public float3 Position;
+        /* Into the junction. */
+        public float3 Forward;
+        public float3 Up;
+        /* Profile as seen along Forward: a road that ends here has the same one, a road that starts here the reversed one. */
+        public BlobAssetReference<LaneProfileBlobAsset> Profile;
+        public bool ReverseProfile;
+        public ZoneLaneRestrictions Restrictions;
+        /* Permanent within the junction, part of the lane keys. */
+        public ushort Id;
+        /* The road end this entry was made for, 0 if unknown. Only for ZoneGraphRoads. */
+        public ulong RoadId;
+        public bool AtRoadStart;
+    }
+
     /* Blob version of IZoneLaneProfile: lane descs ordered from the shape's right edge to its left edge. */
     public struct LaneProfileBlobAsset
     {
+        /* Tells profiles apart in routing rules, whatever their lanes are. */
+        public ulong Id;
         public BlobArray<ZoneLaneDesc> LaneDescriptions;
+
+        /* The caller owns the blob. Without an id, profiles with the same lanes are the same profile. */
+        public static BlobAssetReference<LaneProfileBlobAsset> Create(ZoneLaneDesc[] lanes, ulong id = 0)
+        {
+            var builder = new BlobBuilder(Allocator.Temp);
+            ref var root = ref builder.ConstructRoot<LaneProfileBlobAsset>();
+            var target = builder.Allocate(ref root.LaneDescriptions, lanes.Length);
+            var hash = new xxHash3.StreamingState(isHash64: true);
+            for (int i = 0; i < lanes.Length; i++)
+            {
+                target[i] = lanes[i];
+                ZoneRoadSet.Hash(ref hash, lanes[i]);
+            }
+            uint2 content = hash.DigestHash64();
+            root.Id = id != 0 ? id : content.x | (ulong)content.y << 32;
+            var blob = builder.CreateBlobAssetReference<LaneProfileBlobAsset>(Allocator.Persistent);
+            builder.Dispose();
+            return blob;
+        }
     }
 
     /* Identity of a lane that survives rebuilds, unlike its index. StartEntry and EndEntry are the ids of the road points where
        the lane starts and ends (both the first point in closed roads); path p of a hand-drawn junction has the entries 2p and
-       2p + 1. Ordinal is the id of the lane in its profile. */
+       2p + 1. Ordinal is the id of the lane in its profile. In generated junctions the entries are those of ZoneJunctionEntry, and Ordinal
+       holds both lane ids: the one it comes from << 16 | the one it leads to. */
     public struct LaneKey : IEquatable<LaneKey>, IComparable<LaneKey>
     {
         public ulong Road;

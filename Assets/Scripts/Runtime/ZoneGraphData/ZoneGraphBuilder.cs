@@ -11,7 +11,7 @@ namespace Runtime.ZoneGraphData
     /* Builds a ZoneGraphStorage blob from roads. The only builder: used by the editor, at load and by tests. */
     public static class ZoneGraphBuilder
     {
-        /* Schedules the build. All lists may still be filled by `dependency`: `roads` must be sorted (SortAndRemoveDuplicates), `geometry`
+        /* Schedules the build. All lists may still be filled by `dependency`: `roads` must be prepared (ZoneRoadSet.Prepare), `geometry`
            has one element per road, and those listed in `roadsToBuild` are built, the others must be there already. Without `isNeeded`
            no blob is made. Fewer, larger batches occupy fewer workers. The caller owns `geometry` and the blob in `output`. */
         public static JobHandle Schedule(in ZoneRoadSet roads, in ZoneGraphBuildSettings settings, ZoneGraphDataHandle handle,
@@ -22,6 +22,7 @@ namespace Runtime.ZoneGraphData
             var build = new BuildRoadJob
             {
                 Roads = roads.Roads.AsDeferredJobArray(), Points = roads.Points.AsDeferredJobArray(), Lanes = roads.Lanes.AsDeferredJobArray(),
+                Entries = roads.Entries.AsDeferredJobArray(),
                 Settings = settings, Allocator = geometryAllocator, RoadsToBuild = roadsToBuild.AsDeferredJobArray(), Output = geometry.AsDeferredJobArray(),
             }.Schedule(roadsToBuild, batchSize, dependency);
             return new AssembleGraphJob { Roads = geometry.AsDeferredJobArray(), Settings = settings, Handle = handle, IsNeeded = isNeeded, Output = output }.Schedule(build);
@@ -53,6 +54,7 @@ namespace Runtime.ZoneGraphData
         [ReadOnly] public NativeArray<ZoneRoadSet.Road> Roads;
         [ReadOnly] public NativeArray<ZoneRoadPoint> Points;
         [ReadOnly] public NativeArray<ZoneLaneDesc> Lanes;
+        [ReadOnly] public NativeArray<ZoneRoadSet.Entry> Entries;
         public ZoneGraphBuildSettings Settings;
         public AllocatorManager.AllocatorHandle Allocator;
         /* No road twice, so no two workers write the same element. */
@@ -63,7 +65,9 @@ namespace Runtime.ZoneGraphData
         {
             int index = RoadsToBuild[job];
             var road = Roads[index];
-            Output[index] = ZoneShapeUtilities.BuildRoad(road, Points.GetSubArray(road.PointsBegin, road.PointsEnd - road.PointsBegin),
+            Output[index] = road.Type == ZoneShapeType.Junction
+                ? ZoneJunctionBuilder.Build(road, Entries.GetSubArray(road.EntriesBegin, road.EntriesEnd - road.EntriesBegin), Lanes, Settings, Allocator)
+                : ZoneShapeUtilities.BuildRoad(road, Points.GetSubArray(road.PointsBegin, road.PointsEnd - road.PointsBegin),
                 Lanes.GetSubArray(road.LanesBegin, road.LanesEnd - road.LanesBegin), Settings, Allocator);
         }
     }
@@ -119,10 +123,10 @@ namespace Runtime.ZoneGraphData
             var boundary = builder.Allocate(ref storage.BoundaryPoints, boundaryCount);
             storage.Bounds = MinMaxAABB.Empty;
             storage.DataHandle = Handle;
-            storage.ConnectionTolerance = Settings.ConnectionTolerance;
             storage.LaneConnectionMask = Settings.LaneConnectionMask;
 
             var ends = new LaneEndGrid(laneCount);
+            var isHandDrawn = new NativeArray<bool>(zoneCount, Allocator.Temp);
             var zoneBounds = new NativeArray<MinMaxAABB>(zoneCount, Allocator.Temp);
             int zoneIndex = 0, laneBegin = 0, pointBegin = 0, boundaryBegin = 0;
             foreach (var road in Roads)
@@ -153,6 +157,7 @@ namespace Runtime.ZoneGraphData
                 zone.BoundaryPointsEnd = boundaryBegin += road.Boundary.Length;
                 pointBegin += road.Points.Length;
                 zoneBounds[zoneIndex] = zone.Bounds;
+                isHandDrawn[zoneIndex] = road.Type == ZoneShapeType.Polygon;
                 zones[zoneIndex++] = zone;
                 storage.Bounds.Encapsulate(zone.Bounds);
             }
@@ -181,10 +186,13 @@ namespace Runtime.ZoneGraphData
                     {
                         // our start touches their end, our end touches their start
                         float3 position = points[end == 0 ? lane.PointsBegin : lane.PointsEnd - 1];
-                        ends.Find(position, Settings.ConnectionTolerance, end == 0, found);
+                        ends.Find(position, math.max(Settings.ConnectionTolerance, ZoneGraphBuildSettings.HandDrawnTolerance), end == 0, found);
                         foreach (int other in found)
                         {
-                            if (lanes[other].ZoneIndex == lane.ZoneIndex
+                            float tolerance = isHandDrawn[lane.ZoneIndex] || isHandDrawn[lanes[other].ZoneIndex]
+                                ? ZoneGraphBuildSettings.HandDrawnTolerance : Settings.ConnectionTolerance;
+                            float3 otherPosition = points[end == 0 ? lanes[other].PointsEnd - 1 : lanes[other].PointsBegin];
+                            if (lanes[other].ZoneIndex == lane.ZoneIndex || !(math.distance(position, otherPosition) < tolerance)
                                 || !ZoneShapeUtilities.AreLaneTagsCompatible(ownTags[source], ownTags[other], Settings.LaneConnectionMask)) continue;
                             links.Add(new ZoneLaneLinkData
                             {

@@ -1,4 +1,5 @@
 using System.Collections.Generic;
+using Data;
 using Runtime;
 using Runtime.ZoneGraphData;
 using Unity.Collections;
@@ -32,6 +33,12 @@ namespace Authoring
                     DependsOn(bakerDependency.transform); // points are in world space; also covers parents
                 }
 
+                if (shape is ZoneJunctionShape junction)
+                {
+                    BakeJunction(authoring, junction);
+                    return;
+                }
+
                 var laneProfile = shape.GetZoneLaneProfile();
                 var laneDescriptions = laneProfile?.GetLaneDescriptions();
                 if (laneProfile?.GetSourceInstance() != null) DependsOn(laneProfile.GetSourceInstance());
@@ -41,12 +48,7 @@ namespace Authoring
                     return;
                 }
 
-                var blobBuilder = new BlobBuilder(Allocator.Temp);
-                ref var root = ref blobBuilder.ConstructRoot<LaneProfileBlobAsset>();
-                var lanes = blobBuilder.Allocate(ref root.LaneDescriptions, laneDescriptions.Length);
-                for (int i = 0; i < laneDescriptions.Length; i++) lanes[i] = laneDescriptions[i];
-                var profile = blobBuilder.CreateBlobAssetReference<LaneProfileBlobAsset>(Allocator.Persistent);
-                blobBuilder.Dispose();
+                var profile = LaneProfileBlobAsset.Create(laneDescriptions, (laneProfile as ZoneLaneProfile)?.Id ?? 0);
                 AddBlobAsset(ref profile, out _); // de-duplicates identical profiles and owns the blob
 
                 ulong shapeId = PermanentId.Of(authoring);
@@ -63,6 +65,31 @@ namespace Authoring
                 for (int i = 0; i < paths.Count; i++)
                 {
                     AddRoad(shape, PermanentId.Combine(shapeId, i), paths[i].IsClosed, profile, paths.GetRange(i, 1));
+                }
+            }
+
+            private void BakeJunction(ZoneShapeAuthoringComponent authoring, ZoneJunctionShape junction)
+            {
+                var entity = CreateAdditionalEntity(TransformUsageFlags.None);
+                AddComponent(entity, new ZoneRoad { Id = PermanentId.Combine(PermanentId.Of(authoring), 0), Type = ZoneShapeType.Junction, Tags = junction.RoadTags });
+                AddBuffer<ZoneRoadPoint>(entity);
+                var entries = AddBuffer<ZoneJunctionEntry>(entity);
+                foreach (var entry in junction.Entries)
+                {
+                    if (entry._place == null || entry._profile == null)
+                    {
+                        Debug.LogWarning($"{authoring.name}: a junction entry without place or lane profile is left out.", authoring);
+                        continue;
+                    }
+                    DependsOn(entry._place);
+                    DependsOn(entry._profile);
+                    var profile = entry._profile.CreateBlob();
+                    AddBlobAsset(ref profile, out _);
+                    entries.Add(new ZoneJunctionEntry
+                    {
+                        Position = entry._place.position, Forward = entry._place.forward, Up = entry._place.up, Profile = profile,
+                        ReverseProfile = entry._reverseProfile, Restrictions = entry._restrictions, Id = entry._id,
+                    });
                 }
             }
 

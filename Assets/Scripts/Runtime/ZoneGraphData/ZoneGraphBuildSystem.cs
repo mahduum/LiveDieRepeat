@@ -48,10 +48,11 @@ namespace Runtime.ZoneGraphData
             public JobHandle Handle;
         }
 
-        private EntityQuery _roads, _settings;
+        private EntityQuery _roads, _junctions, _settings;
         private ZoneGraphBuildSettings _usedSettings;
         private int _settingsCount;
         private int _roadOrderVersion;
+        private uint _registryVersion;
         private bool _isDirty;
         /* All roads of the last build, by id. Belongs to the jobs while a build runs. */
         private NativeList<CachedRoad> _cache;
@@ -59,6 +60,7 @@ namespace Runtime.ZoneGraphData
         private uint _generation;
 
         public bool IsBuilding { get; private set; }
+        public readonly ZoneGraphBuildSettings Settings => _usedSettings;
         /* Number of roads sampled by the last build. */
         public int SampledRoadCount { get; private set; }
         /* The next build starts after this job. Lets tests make a build as slow as they like. */
@@ -67,11 +69,12 @@ namespace Runtime.ZoneGraphData
         public void OnCreate(ref SystemState state)
         {
             _roads = new EntityQueryBuilder(Allocator.Temp).WithAll<ZoneRoad, ZoneRoadPoint>().Build(ref state);
+            _junctions = new EntityQueryBuilder(Allocator.Temp).WithAll<ZoneRoad, ZoneJunctionEntry>().Build(ref state);
             _settings = new EntityQueryBuilder(Allocator.Temp).WithAll<ZoneGraphBuildSettings>().Build(ref state);
             _usedSettings = ZoneGraphBuildSettings.Default;
             _cache = new NativeList<CachedRoad>(Allocator.Persistent);
             // On the system's own entity: Unity copies ordinary entities of the editor world into the game when Play Mode starts.
-            state.EntityManager.AddComponent<ZoneRoadIdCounter>(state.SystemHandle);
+            state.EntityManager.AddComponentData(state.SystemHandle, new ZoneRoadRegistry(Allocator.Persistent));
         }
 
         public void OnUpdate(ref SystemState state)
@@ -79,8 +82,10 @@ namespace Runtime.ZoneGraphData
             // Every frame, also during a build: the change filter only sees changes since the last update.
             int orderVersion = state.EntityManager.GetComponentOrderVersion<ZoneRoad>();
             var settings = FindSettings();
-            _isDirty |= orderVersion != _roadOrderVersion || HasEditedRoads() || !settings.Equals(_usedSettings);
+            uint registryVersion = SystemAPI.GetSingleton<ZoneRoadRegistry>().Version;
+            _isDirty |= registryVersion != _registryVersion || orderVersion != _roadOrderVersion || HasEditedRoads() || !settings.Equals(_usedSettings);
             _roadOrderVersion = orderVersion;
+            _registryVersion = registryVersion;
             _usedSettings = settings;
 
             if (IsBuilding && _build.Handle.IsCompleted) FinishBuild(ref state);
@@ -113,6 +118,8 @@ namespace Runtime.ZoneGraphData
             }
             foreach (var road in _cache) road.Geometry.Dispose();
             _cache.Dispose();
+            state.EntityManager.CompleteAllTrackedJobs(); // the copy job reads profiles and replaced ids
+            state.EntityManager.GetComponentData<ZoneRoadRegistry>(state.SystemHandle).Dispose();
         }
 
         /* The main thread only schedules: with many roads, even copying and comparing them takes several milliseconds. */
@@ -135,6 +142,9 @@ namespace Runtime.ZoneGraphData
             {
                 RoadHandle = SystemAPI.GetComponentTypeHandle<ZoneRoad>(true),
                 PointHandle = SystemAPI.GetBufferTypeHandle<ZoneRoadPoint>(true),
+                EntryHandle = SystemAPI.GetBufferTypeHandle<ZoneJunctionEntry>(true),
+                RuntimeHandle = SystemAPI.GetComponentTypeHandle<ZoneRuntimeRoad>(true),
+                Replaced = SystemAPI.GetSingleton<ZoneRoadRegistry>().Replaced,
                 Roads = _build.Roads,
             }.Schedule(_roads, state.Dependency);
             var compare = new CompareRoadsJob
@@ -199,6 +209,9 @@ namespace Runtime.ZoneGraphData
             _roads.AddChangedVersionFilter(ComponentType.ReadOnly<ZoneRoadPoint>());
             bool result = !_roads.IsEmpty;
             _roads.ResetFilter();
+            _junctions.SetChangedVersionFilter(ComponentType.ReadOnly<ZoneJunctionEntry>());
+            result |= !_junctions.IsEmpty;
+            _junctions.ResetFilter();
             return result;
         }
 
@@ -225,22 +238,33 @@ namespace Runtime.ZoneGraphData
         {
             [ReadOnly] public ComponentTypeHandle<ZoneRoad> RoadHandle;
             [ReadOnly] public BufferTypeHandle<ZoneRoadPoint> PointHandle;
+            [ReadOnly] public BufferTypeHandle<ZoneJunctionEntry> EntryHandle;
+            [ReadOnly] public ComponentTypeHandle<ZoneRuntimeRoad> RuntimeHandle;
+            [ReadOnly] public NativeHashSet<ulong> Replaced;
             public ZoneRoadSet Roads;
 
             public void Execute(in ArchetypeChunk chunk, int unfilteredChunkIndex, bool useEnabledMask, in v128 chunkEnabledMask)
             {
                 var roads = chunk.GetNativeArray(ref RoadHandle);
                 var points = chunk.GetBufferAccessor(ref PointHandle);
+                bool hasEntries = chunk.Has(ref EntryHandle), isRuntime = chunk.Has(ref RuntimeHandle);
+                var entries = hasEntries ? chunk.GetBufferAccessor(ref EntryHandle) : default;
                 for (int i = 0; i < chunk.Count; i++)
                 {
                     var road = roads[i];
-                    if (road.Id == 0 || !road.Profile.IsCreated) continue;
+                    if (road.Id == 0 || (!isRuntime && Replaced.Contains(road.Id))) continue;
+                    if (road.Type == ZoneShapeType.Junction)
+                    {
+                        if (hasEntries) Roads.AddJunction(road.Id, road.Tags, entries[i].AsNativeArray());
+                        continue;
+                    }
+                    if (!road.Profile.IsCreated) continue;
                     Roads.Add(road.Id, road.Type, road.IsClosed, road.Tags, points[i].AsNativeArray(), ref road.Profile.Value);
                 }
             }
         }
 
-        /* Finds the roads that must be built. The geometry of the others moves from the cache into the build. */
+        /* Snaps road ends and finds the roads that must be built. The geometry of the others moves from the cache into the build. */
         [BurstCompile]
         private struct CompareRoadsJob : IJob
         {
@@ -255,7 +279,7 @@ namespace Runtime.ZoneGraphData
 
             public void Execute()
             {
-                int dropped = Roads.SortAndRemoveDuplicates(), count = Roads.Roads.Length;
+                int dropped = Roads.Prepare(Settings), count = Roads.Roads.Length;
 
                 // Write access alone marks a road as changed. Every new graph costs all agents a repair, so be sure.
                 bool isSame = count == Cache.Length;

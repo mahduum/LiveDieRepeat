@@ -53,6 +53,12 @@ namespace ZoneGraphTestSupport
             Add(ZoneShapeType.Polygon, false, 0, points.ToArray(), profile);
         }
 
+        public void AddJunction(uint tags, params ZoneJunctionEntry[] entries)
+        {
+            using var native = new NativeArray<ZoneJunctionEntry>(entries, Allocator.Temp);
+            Roads.AddJunction(++_lastId, new ZoneGraphTagMask(tags), native);
+        }
+
         private void Add(ZoneShapeType type, bool isClosed, uint roadTags, ZoneRoadPoint[] points, ZoneLaneDesc[] profile)
         {
             using var nativePoints = new NativeArray<ZoneRoadPoint>(points, Allocator.Temp);
@@ -62,19 +68,14 @@ namespace ZoneGraphTestSupport
         /* Returns a new blob owned by the caller. */
         public BlobAssetReference<ZoneGraphStorage> Build()
         {
-            Roads.SortAndRemoveDuplicates();
+            Roads.Prepare(Settings);
             return ZoneGraphBuilder.Build(Roads, Settings, new ZoneGraphDataHandle(0, 1));
         }
 
         public BlobAssetReference<LaneProfileBlobAsset> GetProfile(ZoneLaneDesc[] lanes)
         {
             if (_profiles.TryGetValue(lanes, out var existing)) return existing;
-            var builder = new BlobBuilder(Allocator.Temp);
-            ref var root = ref builder.ConstructRoot<LaneProfileBlobAsset>();
-            var target = builder.Allocate(ref root.LaneDescriptions, lanes.Length);
-            for (int i = 0; i < lanes.Length; i++) target[i] = lanes[i];
-            var blob = builder.CreateBlobAssetReference<LaneProfileBlobAsset>(Allocator.Persistent);
-            builder.Dispose();
+            var blob = LaneProfileBlobAsset.Create(lanes);
             _profiles.Add(lanes, blob);
             return blob;
         }

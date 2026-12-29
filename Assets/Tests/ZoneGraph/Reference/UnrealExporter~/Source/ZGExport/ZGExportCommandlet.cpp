@@ -10,6 +10,7 @@
 #include "ZoneGraphBuilder.h"
 #include "ZoneGraphData.h"
 #include "ZoneGraphSettings.h"
+#include "ZoneGraphSubsystem.h"
 #include "ZoneShapeActor.h"
 #include "ZoneShapeComponent.h"
 
@@ -55,7 +56,10 @@ int32 UZGExportCommandlet::Main(const FString& Params)
 
 	UWorld* World = UWorld::CreateWorld(EWorldType::Editor, false);
 	AZoneGraphData* Data = World->SpawnActor<AZoneGraphData>();
-	FZoneGraphBuilder Builder;
+	// Shapes look for their connections in the builder of the world's subsystem, where they register when spawned.
+	UZoneGraphSubsystem* Subsystem = World->GetSubsystem<UZoneGraphSubsystem>();
+	check(Subsystem);
+	FZoneGraphBuilder& Builder = Subsystem->GetBuilder();
 	TArray<FString> ZoneNames;
 	for (const TSharedPtr<FJsonValue>& Value : Root->GetArrayField(TEXT("roads")))
 	{
@@ -84,8 +88,38 @@ int32 UZGExportCommandlet::Main(const FString& Params)
 				Points.Add(FZoneShapePoint(Points[0])); // splines have no closed flag
 			}
 			Shape->UpdateShape();
-			Builder.RegisterZoneShapeComponent(*Shape);
+			Builder.OnZoneShapeComponentChanged(*Shape); // it moved since it was spawned
 			ZoneNames.Add(FString::Printf(TEXT("%s/%d"), *Road->GetStringField(TEXT("name")), PathIndex++));
+		}
+	}
+	const TArray<TSharedPtr<FJsonValue>>* Junctions = nullptr;
+	if (Root->TryGetArrayField(TEXT("junctions"), Junctions))
+	{
+		for (const TSharedPtr<FJsonValue>& Value : *Junctions)
+		{
+			AZoneShape* Actor = World->SpawnActor<AZoneShape>();
+			UZoneShapeComponent* Shape = Actor->FindComponentByClass<UZoneShapeComponent>();
+			Shape->SetShapeType(FZoneShapeType::Polygon);
+			Shape->SetPolygonRoutingType(EZoneShapePolygonRoutingType::Bezier);
+			Shape->SetTags(FZoneGraphTagMask(uint32(Value->AsObject()->GetIntegerField(TEXT("tags")))));
+			TArray<FZoneShapePoint>& Points = Shape->GetMutablePoints();
+			Points.Reset();
+			for (const TSharedPtr<FJsonValue>& EntryValue : Value->AsObject()->GetArrayField(TEXT("entries")))
+			{
+				const TSharedPtr<FJsonObject> Entry = EntryValue->AsObject();
+				const FString ProfileName = Entry->GetStringField(TEXT("profile"));
+				const FZoneLaneProfile* Profile = Profiles.FindByPredicate([&](const FZoneLaneProfile& P) { return P.Name == FName(*ProfileName); });
+				check(Profile);
+				FZoneShapePoint& Point = Points.Emplace_GetRef(ToUnreal(Entry->GetObjectField(TEXT("position"))));
+				Point.Type = FZoneShapePointType::LaneProfile;
+				Point.SetRotationFromForwardAndUp(ToUnreal(Entry->GetObjectField(TEXT("forward"))).GetSafeNormal(), ToUnreal(Entry->GetObjectField(TEXT("up"))).GetSafeNormal());
+				Point.LaneProfile = uint8(Shape->AddUniquePerPointLaneProfile(FZoneLaneProfileRef(*Profile)));
+				Point.bReverseLaneProfile = Entry->GetBoolField(TEXT("reverse"));
+				Point.LaneConnectionRestrictions = Entry->GetIntegerField(TEXT("restrictions"));
+			}
+			Shape->UpdateShape();
+			Builder.OnZoneShapeComponentChanged(*Shape); // it moved since it was spawned
+			ZoneNames.Add(Value->AsObject()->GetStringField(TEXT("name")));
 		}
 	}
 	Builder.BuildAll({ Data }, true);
@@ -111,12 +145,12 @@ int32 UZGExportCommandlet::Main(const FString& Params)
 			const FZoneLaneLinkData& Link = Storage.LaneLinks[i];
 			Links.Add(FString::Printf(TEXT("{\"lane\":%d,\"type\":%d,\"flags\":%d}"), Link.DestLaneIndex, int32(Link.Type), int32(Link.Flags)));
 		}
-		Lanes.Add(FString::Printf(TEXT("  {\"zone\":\"%s\",\"width\":%.3f,\"tags\":%u,\"length\":%.5f,\n   \"links\":[%s],\n   \"points\":[%s],\n   \"tangents\":[%s],\n   \"ups\":[%s]}"),
-			*ZoneNames[Lane.ZoneIndex], Lane.Width * 0.01f, Lane.Tags.GetValue(), Storage.LanePointProgressions[Lane.PointsEnd - 1] * 0.01f,
+		Lanes.Add(FString::Printf(TEXT("  {\"zone\":\"%s\",\"width\":%.3f,\"tags\":%u,\"length\":%.5f,\"startEntry\":%d,\"endEntry\":%d,\n   \"links\":[%s],\n   \"points\":[%s],\n   \"tangents\":[%s],\n   \"ups\":[%s]}"),
+			*ZoneNames[Lane.ZoneIndex], Lane.Width * 0.01f, Lane.Tags.GetValue(), Storage.LanePointProgressions[Lane.PointsEnd - 1] * 0.01f, int32(Lane.StartEntryId), int32(Lane.EndEntryId),
 			*FString::Join(Links, TEXT(",")), *FString::Join(Points, TEXT(",")),
 			*FString::Join(Tangents, TEXT(",")), *FString::Join(Ups, TEXT(","))));
 	}
-	const FString Json = TEXT("{\"comment\":\"Written by the stock ZoneGraph builder of Unreal 5.8.3 from roads.json, in Unity axes and metres. Junction paths are separate spline shapes.\",\n \"lanes\":[\n")
+	const FString Json = TEXT("{\"comment\":\"Written by the stock ZoneGraph builder of Unreal 5.8.3 from the file next to it, in Unity axes and metres. Junction paths are separate spline shapes.\",\n \"lanes\":[\n")
 		+ FString::Join(Lanes, TEXT(",\n")) + TEXT("\n]}\n");
 	const bool bSaved = FFileHelper::SaveStringToFile(Json, *Out, FFileHelper::EEncodingOptions::ForceUTF8WithoutBOM);
 	UE_LOG(LogZGExport, Display, TEXT("Exported %d zones, %d lanes, %d links: %d"), Storage.Zones.Num(), Storage.Lanes.Num(), Storage.LaneLinks.Num(), bSaved);

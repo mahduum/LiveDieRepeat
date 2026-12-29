@@ -28,6 +28,33 @@ namespace Data
         /* Only grows, so the id of a deleted lane is never given to another one. */
         [SerializeField, HideInInspector] private int _nextLaneId;
 
+        /* From the asset's GUID, kept for the player, where assets have none. */
+        [SerializeField, HideInInspector] private ulong _id;
+
+        /* Permanent, also when the lanes are edited. 0 for a profile that is not saved as an asset. */
+        public ulong Id
+        {
+            get
+            {
+                UpdateId();
+                return _id;
+            }
+        }
+
+        [System.Diagnostics.Conditional("UNITY_EDITOR")]
+        private void UpdateId()
+        {
+#if UNITY_EDITOR
+            // always from the GUID: a duplicated asset brings the stored id of the original
+            _id = UnityEditor.AssetDatabase.TryGetGUIDAndLocalFileIdentifier(this, out string guid, out long file)
+                ? Convert.ToUInt64(guid.Substring(0, 16), 16) ^ Convert.ToUInt64(guid.Substring(16), 16) ^ (ulong)file
+                : 0;
+#endif
+        }
+
+        /* For roads made in the game. The caller owns the blob. */
+        public BlobAssetReference<LaneProfileBlobAsset> CreateBlob() => LaneProfileBlobAsset.Create(_lanes, Id);
+
         public event Action OnLaneProfileUpdated;
 
         public ZoneLaneDesc[] GetLaneDescriptions() => _lanes;
@@ -51,6 +78,7 @@ namespace Data
         private void OnValidate()
         {
             AssignLaneIds();
+            UpdateId();
             OnLaneProfileUpdated?.Invoke();
         }
 

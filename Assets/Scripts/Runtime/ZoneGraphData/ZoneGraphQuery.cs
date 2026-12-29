@@ -168,6 +168,17 @@ namespace Runtime.ZoneGraphData
             public ZoneGraphTagMask OwnTags;
             /* The lane must run at most 60 degrees away from this direction. Zero = any direction. */
             public float3 Direction;
+            /* Lanes to leave out. Optional. */
+            public NativeHashSet<LaneKey>.ReadOnly Closed;
+        }
+
+        /* The nearest open lane, or a closed one if there is no other. */
+        public static bool FindNearestOpenLane(ref ZoneGraphStorage storage, LaneSearch search, in NativeHashSet<LaneKey>.ReadOnly closed, out ZoneGraphLaneLocation location)
+        {
+            search.Closed = closed;
+            if (FindNearestLane(ref storage, search, out location, out _)) return true;
+            search.Closed = default;
+            return !closed.IsEmpty && FindNearestLane(ref storage, search, out location, out _);
         }
 
         /*Point nearest to bounds.Center on any lane that passes the tag filter.*/
@@ -206,7 +217,8 @@ namespace Runtime.ZoneGraphData
         {
             var lane = storage.Lanes[laneIndex];
             if (!search.Filter.Pass(lane.Tags)
-                || !ZoneShapeUtilities.AreLaneTagsCompatible(search.OwnTags, storage.LaneOwnTags[laneIndex], storage.LaneConnectionMask)) return;
+                || !ZoneShapeUtilities.AreLaneTagsCompatible(search.OwnTags, storage.LaneOwnTags[laneIndex], storage.LaneConnectionMask)
+                || (search.Closed.IsCreated && search.Closed.Contains(storage.LaneKeys[laneIndex]))) return;
 
             bool anyDirection = math.all(search.Direction == 0.0f);
             for (int i = lane.PointsBegin; i < lane.PointsEnd - 1; i++)

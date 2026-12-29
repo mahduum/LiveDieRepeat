@@ -28,8 +28,6 @@ namespace Runtime.ZoneGraphData//note: move to zonedata.cs?
         public MinMaxAABB Bounds;
         public BlobArray<ZoneTreeNode> ZoneTree;
         public ZoneGraphDataHandle DataHandle;
-        /*Linked lanes may lie this far apart*/
-        public float ConnectionTolerance;
         public ZoneGraphTagMask LaneConnectionMask;
 
         /*Every handle must pass this test before its index is used: in another graph the index means another lane or none*/

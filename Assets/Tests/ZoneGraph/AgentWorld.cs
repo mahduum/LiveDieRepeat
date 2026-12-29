@@ -36,6 +36,7 @@ namespace ZoneGraphTests
             var simulation = World.GetExistingSystemManaged<SimulationSystemGroup>();
             simulation.AddSystemToUpdateList(World.GetOrCreateSystem<ZoneGraphBuildSystem>());
             simulation.AddSystemToUpdateList(World.GetOrCreateSystem<ZoneGraphPublishSystem>());
+            simulation.AddSystemToUpdateList(World.GetOrCreateSystem<ZoneClosedLaneSystem>());
             simulation.SortSystems();
             _source = new EntityQueryBuilder(Allocator.Temp).WithAll<ZoneGraphDataSource>().WithOptions(EntityQueryOptions.IncludeSystems).Build(Entities);
         }

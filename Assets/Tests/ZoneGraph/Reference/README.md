@@ -15,3 +15,12 @@ After changing `roads.json`, rebuild the test scene and export again: create an 
 `UnrealExporter~`, then run
 
     UnrealEditor-Cmd.exe ZGExport.uproject -run=ZGExport -In=<roads.json> -Out=<unreal_reference.json>
+
+## Junctions and snapping
+
+- `junctions.json`: road ends and polygon junctions, among them 48 random ones; `unreal_junctions.json`: what the same Unreal builder makes
+  from them. Compared by `UnrealJunctionTests`. The exporter reads `junctions` from its input as polygon zone shapes.
+- The crossings are deliberately uneven. In a perfectly symmetrical one several lanes are equally good candidates, and rounding errors decide in
+  Unreal. The Unity builder has a fixed rule for those cases (`SymmetricalCrossing_DoesNotDependOnItsRotation`).
+- One intended difference: a tag on the junction itself does not link car lanes with pedestrian lanes. `UnrealJunctionTests` ignores the links that
+  Unreal makes only through that tag.

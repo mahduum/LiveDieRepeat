@@ -18,17 +18,33 @@ namespace Runtime.ZoneGraphData
             /* Ranges in Points and Lanes. */
             public int PointsBegin, PointsEnd;
             public int LanesBegin, LanesEnd;
+            /* Junctions only: range in Entries. */
+            public int EntriesBegin, EntriesEnd;
+            /* Set by ZoneRoadSnapping where the end was turned, else zero. Travel direction of the road. */
+            public float3 StartDirection, EndDirection;
+        }
+
+        public struct Entry
+        {
+            public float3 Position, Forward, Up;
+            public ulong ProfileId;
+            /* Range in Lanes, already reversed if the entry is. */
+            public int LanesBegin, LanesEnd;
+            public ZoneLaneRestrictions Restrictions;
+            public ushort Id;
         }
 
         public NativeList<Road> Roads;
         public NativeList<ZoneRoadPoint> Points;
         public NativeList<ZoneLaneDesc> Lanes;
+        public NativeList<Entry> Entries;
 
         public ZoneRoadSet(AllocatorManager.AllocatorHandle allocator)
         {
             Roads = new NativeList<Road>(allocator);
             Points = new NativeList<ZoneRoadPoint>(allocator);
             Lanes = new NativeList<ZoneLaneDesc>(allocator);
+            Entries = new NativeList<Entry>(allocator);
         }
 
         public void Add(ulong id, ZoneShapeType type, bool isClosed, ZoneGraphTagMask tags, in NativeArray<ZoneRoadPoint> points, ref LaneProfileBlobAsset profile)
@@ -41,10 +57,48 @@ namespace Runtime.ZoneGraphData
             Roads.Add(road);
         }
 
+        public void AddJunction(ulong id, ZoneGraphTagMask tags, in NativeArray<ZoneJunctionEntry> entries)
+        {
+            var road = new Road { Id = id, Type = ZoneShapeType.Junction, Tags = tags, PointsBegin = Points.Length, PointsEnd = Points.Length,
+                LanesBegin = Lanes.Length, LanesEnd = Lanes.Length, EntriesBegin = Entries.Length };
+            foreach (var source in entries)
+            {
+                if (!source.Profile.IsCreated) continue;
+                ref var profile = ref source.Profile.Value;
+                var entry = new Entry { Position = source.Position, Forward = source.Forward, Up = source.Up, ProfileId = profile.Id,
+                    Restrictions = source.Restrictions, Id = source.Id, LanesBegin = Lanes.Length };
+                int count = profile.LaneDescriptions.Length;
+                for (int i = 0; i < count; i++)
+                {
+                    Lanes.Add(source.ReverseProfile ? Mirror(profile.LaneDescriptions[count - 1 - i]) : profile.LaneDescriptions[i]);
+                }
+                entry.LanesEnd = Lanes.Length;
+                Entries.Add(entry);
+            }
+            road.EntriesEnd = Entries.Length;
+            Roads.Add(road);
+        }
+
+        /* The lane as seen from the other end of the road. */
+        public static ZoneLaneDesc Mirror(ZoneLaneDesc lane)
+        {
+            lane._direction = lane._direction == ZoneLaneDirection.Forward ? ZoneLaneDirection.Backward
+                : lane._direction == ZoneLaneDirection.Backward ? ZoneLaneDirection.Forward : lane._direction;
+            return lane;
+        }
+
+        /* Must be called once before a build. Returns how many roads were dropped because of a double id. */
+        public int Prepare(in ZoneGraphBuildSettings settings)
+        {
+            int dropped = SortAndRemoveDuplicates();
+            ZoneRoadSnapping.Snap(ref this, settings);
+            return dropped;
+        }
+
         /* Makes the result independent of the order in which the roads were added. Of roads with the same id only the
            first one added stays (an error the caller reports);
            returns how many were dropped. */
-        public int SortAndRemoveDuplicates()
+        private int SortAndRemoveDuplicates()
         {
             Roads.Sort(new RoadComparer());
             int kept = 0;
@@ -73,19 +127,33 @@ namespace Runtime.ZoneGraphData
                 hash.Update(new float3x4(point.Position, point.HandleIn, point.HandleOut, point.Up));
                 hash.Update(new uint2(point.Id, point.Path));
             }
-            for (int i = road.LanesBegin; i < road.LanesEnd; i++)
+            for (int i = road.LanesBegin; i < road.LanesEnd; i++) Hash(ref hash, Lanes[i]);
+            hash.Update(new float3x2(road.StartDirection, road.EndDirection));
+            if (road.Type == ZoneShapeType.Junction)
             {
-                var lane = Lanes[i];
-                hash.Update(new uint4(math.asuint(lane._width), (uint)lane._direction, lane._tags.Mask, lane._id));
+                hash.Update(new float2(settings.LaneConnectionAngle, settings.TurnThresholdAngle));
+                hash.Update(settings.RoutingRules.Length);
+                foreach (var rule in settings.RoutingRules) rule.Hash(ref hash);
+                for (int i = road.EntriesBegin; i < road.EntriesEnd; i++)
+                {
+                    var entry = Entries[i];
+                    hash.Update(new float3x3(entry.Position, entry.Forward, entry.Up));
+                    hash.Update(new uint4((uint)entry.ProfileId, (uint)(entry.ProfileId >> 32), entry.Id | (uint)entry.Restrictions << 16, (uint)(entry.LanesEnd - entry.LanesBegin)));
+                    for (int k = entry.LanesBegin; k < entry.LanesEnd; k++) Hash(ref hash, Lanes[k]);
+                }
             }
             return hash.DigestHash64();
         }
+
+        internal static void Hash(ref xxHash3.StreamingState hash, in ZoneLaneDesc lane) =>
+            hash.Update(new uint4(math.asuint(lane._width), (uint)lane._direction, lane._tags.Mask, lane._id));
 
         public void Dispose()
         {
             Roads.Dispose();
             Points.Dispose();
             Lanes.Dispose();
+            Entries.Dispose();
         }
 
         private struct RoadComparer : IComparer<Road>

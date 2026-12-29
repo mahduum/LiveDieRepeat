@@ -28,6 +28,7 @@ namespace Runtime.ZoneGraphNavigationSystems
             // On the system's own entity: Unity copies ordinary entities of the editor world into the game when Play Mode starts,
             // which would give the game a second singleton.
             state.EntityManager.AddComponent<ZoneGraphDataSource>(state.SystemHandle);
+            state.EntityManager.AddComponentData(state.SystemHandle, new ZoneClosedLanes { Keys = new NativeHashSet<LaneKey>(16, Allocator.Persistent) });
             state.Enabled = false;
         }
 
@@ -52,7 +53,7 @@ namespace Runtime.ZoneGraphNavigationSystems
             SystemAPI.GetSingletonRW<ZoneGraphDataSource>().ValueRW.Storage = _current;
             if (!old.IsCreated) return;
 
-            state.Dependency = new RepairAgentsJob { Old = old, New = _current }.ScheduleParallel(state.Dependency);
+            state.Dependency = new RepairAgentsJob { Old = old, New = _current, Closed = SystemAPI.GetSingleton<ZoneClosedLanes>().Keys.AsReadOnly() }.ScheduleParallel(state.Dependency);
             state.Dependency = new FreeGraphJob { Graph = old }.Schedule(state.Dependency);
         }
 
@@ -61,6 +62,7 @@ namespace Runtime.ZoneGraphNavigationSystems
             state.EntityManager.CompleteAllTrackedJobs();
             if (_next.IsCreated) _next.Dispose();
             if (_current.IsCreated) _current.Dispose();
+            state.EntityManager.GetComponentData<ZoneClosedLanes>(state.SystemHandle).Keys.Dispose();
         }
 
         [BurstCompile]
@@ -81,6 +83,7 @@ namespace Runtime.ZoneGraphNavigationSystems
         private partial struct RepairAgentsJob : IJobEntity
         {
             public BlobAssetReference<ZoneGraphStorage> Old, New;
+            [ReadOnly] public NativeHashSet<LaneKey>.ReadOnly Closed;
 
             private void Execute(in LocalTransform transform, in ZoneGraphAgentSettings settings, ref ZoneGraphLaneLocationFragment location,
                 ref ZoneGraphCachedLaneFragment cachedLane, ref ZoneGraphShortPath path, ref MoveTarget moveTarget, ref LaneLost lost,
@@ -118,7 +121,7 @@ namespace Runtime.ZoneGraphNavigationSystems
                 // The old lane only counts where the agent is beside it. At its ends another lane may go on right under the agent, for example
                 // when the end moved back or the road was split.
                 if ((lane >= 0 && ZoneGraphQuery.FindNearestOnLane(ref graph, lane, search, out found, out _) && !IsAtEnd(ref graph, found))
-                    || ZoneGraphQuery.FindNearestLane(ref graph, search, out found, out _))
+                    || ZoneGraphQuery.FindNearestOpenLane(ref graph, search, Closed, out found))
                 {
                     location.Set(ref graph, found);
                     pathDone.ValueRW = true;

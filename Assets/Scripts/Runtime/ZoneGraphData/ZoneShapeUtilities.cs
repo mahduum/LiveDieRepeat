@@ -13,7 +13,10 @@ namespace Runtime.ZoneGraphData
     public static class ZoneShapeUtilities
     {
         /* Shorter paths have no usable direction and are skipped. */
-        private const float MinPathLength = 0.01f;
+        internal const float MinPathLength = 0.01f;
+
+        /* Control points closer than this (squared) are in the same place. */
+        internal const float SamePlaceSq = 1e-8f;
 
         /* More pieces than this per curve only occur with broken input. */
         private const int MaxPiecesPerCurve = 4096;
@@ -47,6 +50,8 @@ namespace Runtime.ZoneGraphData
                     continue;
                 }
 
+                TurnEnd(path, 0, road.StartDirection);
+                TurnEnd(path, path.Length - 1, road.EndDirection);
                 AppendPathBoundary(path.AsArray(), halfWidth, boundary);
                 ushort first = isPolygon ? (ushort)(pathPoints[0].Path * 2) : pathPoints[0].Id;
                 ushort last = isPolygon ? (ushort)(first + 1) : isClosed ? first : pathPoints[pathPoints.Length - 1].Id;
@@ -54,7 +59,7 @@ namespace Runtime.ZoneGraphData
             }
 
             if (work.Lanes.Length == 0) return default;
-            AppendGeometricLinks(ref work, settings);
+            AppendGeometricLinks(ref work, settings, isPolygon ? ZoneGraphBuildSettings.HandDrawnTolerance : settings.ConnectionTolerance);
 
             var zone = new ZoneData { RoadId = road.Id, Tags = road.Tags, Bounds = MinMaxAABB.Empty, LanesEnd = work.Lanes.Length };
             if (isPolygon)
@@ -67,7 +72,17 @@ namespace Runtime.ZoneGraphData
             // lanes too: the hull of a junction ignores height
             foreach (var point in boundary) zone.Bounds.Encapsulate(point);
             foreach (var point in work.Points) zone.Bounds.Encapsulate(point);
-            return new RoadGeometry(zone, work, boundary, allocator);
+            return new RoadGeometry(zone, work, boundary, allocator) { Type = road.Type };
+        }
+
+        /* Lanes of a snapped end start exactly on the line across the road that both sides agreed on, also at a sharp end. */
+        private static void TurnEnd(NativeList<ZoneShapePoint> path, int index, float3 direction)
+        {
+            if (math.all(direction == 0f)) return;
+            var point = path[index];
+            point.Tangent = direction;
+            point.Right = SafeDirection(math.cross(point.Up, direction), point.Right);
+            path[index] = point;
         }
 
         /* Samples a cubic Bezier path so that it stays within `tolerance` of the curve, and the edges of a road of the given half
@@ -83,18 +98,16 @@ namespace Runtime.ZoneGraphData
                 float3 p0 = from.Position, p1 = p0 + from.HandleOut, p3 = to.Position, p2 = p3 + to.HandleIn;
                 if (!math.all(math.isfinite(p0) & math.isfinite(p1) & math.isfinite(p2) & math.isfinite(p3))) return false;
 
-                const float samePlaceSq = 1e-8f;
-                if (math.distancesq(p0, p1) < samePlaceSq && math.distancesq(p0, p2) < samePlaceSq && math.distancesq(p0, p3) < samePlaceSq)
+                if (math.distancesq(p0, p1) < SamePlaceSq && math.distancesq(p0, p2) < SamePlaceSq && math.distancesq(p0, p3) < SamePlaceSq)
                 {
                     continue; // several points drawn on top of each other
                 }
 
                 float3 fromUp = SafeDirection(from.Up, math.up()), toUp = SafeDirection(to.Up, fromUp);
-                bool isStraight = math.lengthsq(from.HandleOut) < samePlaceSq && math.lengthsq(to.HandleIn) < samePlaceSq;
+                bool isStraight = math.lengthsq(from.HandleOut) < SamePlaceSq && math.lengthsq(to.HandleIn) < SamePlaceSq;
                 // Wang's bound for the distance between a cubic and its chords, and the same for the circle an edge describes
                 float bend = isStraight ? 0.0f : math.max(math.length(p0 - 2.0f * p1 + p2), math.length(p1 - 2.0f * p2 + p3));
-                float tilt = math.acos(math.clamp(math.dot(fromUp, toUp), -1.0f, 1.0f));
-                bool turnsEvenly = tilt > 0.001f && tilt < math.PI - 0.001f; // else lerp is as good, or there is no best way
+                float tilt = Angle(fromUp, toUp);
                 float pieces = math.max(math.sqrt(0.75f * bend / tolerance), tilt * math.sqrt(halfWidth / (8.0f * tolerance)));
                 int pieceCount = (int)math.clamp(math.ceil(pieces), 1.0f, MaxPiecesPerCurve);
 
@@ -117,9 +130,7 @@ namespace Runtime.ZoneGraphData
                     }
                     if (k == 0) position = p0;
                     if (k == pieceCount) position = p3;
-                    var up = SafeDirection(turnsEvenly
-                        ? math.sin(s * tilt) * fromUp + math.sin(t * tilt) * toUp
-                        : math.lerp(fromUp, toUp, t), fromUp);
+                    var up = TurnUp(fromUp, toUp, t);
                     outSamples.Add(new ZoneShapePoint
                     {
                         Position = position,
@@ -132,10 +143,33 @@ namespace Runtime.ZoneGraphData
             return outSamples.Length >= 2;
         }
 
+        private static float Angle(float3 a, float3 b) => math.acos(math.clamp(math.dot(a, b), -1.0f, 1.0f));
+
+        /* Turns evenly from one unit vector to the other. */
+        internal static float3 TurnUp(float3 from, float3 to, float t)
+        {
+            float tilt = Angle(from, to);
+            bool turnsEvenly = tilt > 0.001f && tilt < math.PI - 0.001f; // else lerp is as good, or there is no best way
+            return SafeDirection(turnsEvenly ? math.sin((1.0f - t) * tilt) * from + math.sin(t * tilt) * to : math.lerp(from, to, t), from);
+        }
+
         private static float3 FirstDirection(float3 a, float3 b, float3 c)
         {
-            const float minLengthSq = 1e-8f;
-            return math.lengthsq(a) > minLengthSq ? a : math.lengthsq(b) > minLengthSq ? b : c;
+            return math.lengthsq(a) > SamePlaceSq ? a : math.lengthsq(b) > SamePlaceSq ? b : c;
+        }
+
+        /* Travel direction of an open path at its start or end. */
+        internal static float3 GetEndDirection(in NativeArray<ZoneRoadPoint> points, bool atStart)
+        {
+            for (int i = 0; i < points.Length - 1; i++)
+            {
+                var from = points[atStart ? i : points.Length - 2 - i];
+                var to = points[atStart ? i + 1 : points.Length - 1 - i];
+                float3 p0 = from.Position, p1 = p0 + from.HandleOut, p3 = to.Position, p2 = p3 + to.HandleIn;
+                float3 direction = atStart ? FirstDirection(p1 - p0, p2 - p0, p3 - p0) : FirstDirection(p3 - p2, p3 - p1, p3 - p0);
+                if (math.lengthsq(direction) >= SamePlaceSq) return SafeDirection(direction, float3.zero); // else drawn on top of each other, as in SamplePath
+            }
+            return float3.zero;
         }
 
         /*Unit vector along v, or the fallback when v has no direction (zero, NaN or infinite).*/
@@ -257,27 +291,7 @@ namespace Runtime.ZoneGraphData
                     point.Tangent = isForward ? point.Tangent : -point.Tangent;
                     offsetPath[k] = point;
                 }
-                SimplifyPath(offsetPath, settings.LaneSimplificationTolerance, keptPoints);
-
-                var lane = new ZoneLaneData { Width = laneDesc._width, Tags = laneDesc._tags | road.Tags, PointsBegin = work.Points.Length };
-                float distance = 0.0f;
-                for (int k = 0; k < keptPoints.Length; k++)
-                {
-                    var point = offsetPath[keptPoints[k]];
-                    if (k > 0 && k < keptPoints.Length - 1)
-                    {
-                        float3 next = offsetPath[keptPoints[k + 1]].Position;
-                        point.Tangent = SafeDirection(next - offsetPath[keptPoints[k - 1]].Position,
-                            math.normalizesafe(next - point.Position, math.forward()));
-                    }
-                    if (k > 0) distance += math.distance(offsetPath[keptPoints[k - 1]].Position, point.Position);
-                    work.Points.Add(point.Position);
-                    work.Ups.Add(point.Up);
-                    work.Tangents.Add(point.Tangent);
-                    work.Progressions.Add(distance);
-                }
-                lane.PointsEnd = work.Points.Length;
-
+                var lane = AppendLane(offsetPath, laneDesc._width, laneDesc._tags, road.Tags, settings.LaneSimplificationTolerance, keptPoints, ref work);
                 // two points are a ring lane that shrank to nothing on the inside of the ring
                 if (isClosed && keptPoints.Length > 2 && math.distance(work.Points[lane.PointsBegin], work.Points[lane.PointsEnd - 1]) < settings.ConnectionTolerance)
                 {
@@ -285,8 +299,6 @@ namespace Runtime.ZoneGraphData
                     work.InternalLinks.Add(SelfLink(laneIndex, ZoneLaneLinkType.Outgoing));
                 }
 
-                work.Lanes.Add(lane);
-                work.OwnTags.Add(laneDesc._tags);
                 work.Keys.Add(new LaneKey
                 {
                     Road = road.Id,
@@ -297,7 +309,35 @@ namespace Runtime.ZoneGraphData
             }
         }
 
-        private static bool HasUniqueLaneIds(in NativeArray<ZoneLaneDesc> profile)
+        /* Simplifies one lane and adds it. The caller adds its key. */
+        internal static ZoneLaneData AppendLane(in NativeArray<ZoneShapePoint> path, float width, ZoneGraphTagMask ownTags, ZoneGraphTagMask roadTags,
+            float tolerance, NativeList<int> keptPoints, ref RoadWork work)
+        {
+            SimplifyPath(path, tolerance, keptPoints);
+            var lane = new ZoneLaneData { Width = width, Tags = ownTags | roadTags, PointsBegin = work.Points.Length };
+            float distance = 0.0f;
+            for (int k = 0; k < keptPoints.Length; k++)
+            {
+                var point = path[keptPoints[k]];
+                if (k > 0 && k < keptPoints.Length - 1)
+                {
+                    float3 next = path[keptPoints[k + 1]].Position;
+                    point.Tangent = SafeDirection(next - path[keptPoints[k - 1]].Position,
+                        math.normalizesafe(next - point.Position, math.forward()));
+                }
+                if (k > 0) distance += math.distance(path[keptPoints[k - 1]].Position, point.Position);
+                work.Points.Add(point.Position);
+                work.Ups.Add(point.Up);
+                work.Tangents.Add(point.Tangent);
+                work.Progressions.Add(distance);
+            }
+            lane.PointsEnd = work.Points.Length;
+            work.Lanes.Add(lane);
+            work.OwnTags.Add(ownTags);
+            return lane;
+        }
+
+        internal static bool HasUniqueLaneIds(in NativeArray<ZoneLaneDesc> profile)
         {
             for (int i = 0; i < profile.Length; i++)
             {
@@ -321,9 +361,9 @@ namespace Runtime.ZoneGraphData
              2. lanes that start at the same point -> Adjacent | Splitting, that end at the same point -> Adjacent | Merging,
              3. if there are no internal adjacent links (junctions), lanes running side by side -> Adjacent | Left or Right
                 (+ OppositeDirection). */
-        private static void AppendGeometricLinks(ref RoadWork work, in ZoneGraphBuildSettings settings)
+        internal static void AppendGeometricLinks(ref RoadWork work, in ZoneGraphBuildSettings settings, float tolerance)
         {
-            float tolerance = settings.ConnectionTolerance, toleranceSq = tolerance * tolerance;
+            float toleranceSq = tolerance * tolerance;
             int nextInternal = 0;
             for (int source = 0; source < work.Lanes.Length; source++)
             {

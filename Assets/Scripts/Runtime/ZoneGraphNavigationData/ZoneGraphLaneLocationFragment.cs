@@ -329,6 +329,8 @@ namespace Runtime.ZoneGraphNavigationData
     public struct ZoneGraphShortPath : IComponentData
     {
         public const int MaxPoints = 3;
+        /* An agent this close to its lane does not turn towards it. Linked lanes of hand-drawn junctions may lie that far apart. */
+        public const float JoinTolerance = ZoneGraphBuildSettings.HandDrawnTolerance;
 
         public ZoneGraphLaneHandle DebugLaneHandle;
         public ZoneGraphLaneHandle NextLaneHandle;
@@ -370,7 +372,7 @@ namespace Runtime.ZoneGraphNavigationData
            same lane instead of switching lanes.
            Not ported yet: agentRadius based offsets and anticipation/end-of-path offsets. */
         public bool RequestPath(in ZoneGraphCachedLaneFragment cachedLane, in ZoneGraphShortPathRequest request, float currentDistanceAlongLane, float agentRadius,
-            float connectionTolerance = ZoneGraphBuildSettings.DefaultConnectionTolerance)
+            float connectionTolerance = JoinTolerance)
         {
             Reset();
             if (cachedLane.NumPoints < 2)

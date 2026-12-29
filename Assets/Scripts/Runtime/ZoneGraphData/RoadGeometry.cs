@@ -13,6 +13,7 @@ namespace Runtime.ZoneGraphData
     {
         /* RoadId 0: the road has no usable geometry and the lists are not created. */
         public ZoneData Zone;
+        public ZoneShapeType Type;
         public UnsafeList<ZoneLaneData> Lanes;
         public UnsafeList<LaneKey> Keys;
         /* The lane's own tags, without those of the road: they decide about links. */
