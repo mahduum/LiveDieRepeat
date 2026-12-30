@@ -31,7 +31,7 @@ namespace ZoneGraphTestSupport
         /* All regions in one. */
         public BlobAssetReference<ZoneGraphStorage> Graph => _flat.Get(Regions);
         /* Read by the main thread without waiting for jobs. */
-        public uint Published => World.Unmanaged.GetUnsafeSystemRef<ZoneGraphPublishSystem>(World.GetExistingSystem<ZoneGraphPublishSystem>()).Published;
+        public uint Published => World.EntityManager.GetComponentData<ZoneGraphHandover>(World.GetExistingSystem<ZoneGraphPublishSystem>()).Published;
         public ref ZoneGraphBuildSystem Builder =>
             ref World.Unmanaged.GetUnsafeSystemRef<ZoneGraphBuildSystem>(World.GetExistingSystem<ZoneGraphBuildSystem>());
 

@@ -64,13 +64,13 @@ namespace Runtime.ZoneGraphData
             _usedSettings = settings;
 
             // One result at a time: a build starts from the newest graph, and frees the one before that when it is published.
-            if (IsBuilding && _build.Handle.IsCompleted && !GetPublisher(ref state).HasNext) FinishBuild(ref state);
+            if (IsBuilding && _build.Handle.IsCompleted && !GetHandover(ref state).HasNext) FinishBuild(ref state);
             if (_isDirty && !IsBuilding) StartBuild(ref state, registry);
-            if (IsBuilding && (state.WorldUnmanaged.Flags & WorldFlags.Editor) == WorldFlags.Editor && !GetPublisher(ref state).HasNext) FinishBuild(ref state);
+            if (IsBuilding && (state.WorldUnmanaged.Flags & WorldFlags.Editor) == WorldFlags.Editor && !GetHandover(ref state).HasNext) FinishBuild(ref state);
         }
 
-        private static ref ZoneGraphPublishSystem GetPublisher(ref SystemState state) =>
-            ref state.WorldUnmanaged.GetUnsafeSystemRef<ZoneGraphPublishSystem>(state.WorldUnmanaged.GetExistingUnmanagedSystem<ZoneGraphPublishSystem>());
+        private static ref ZoneGraphHandover GetHandover(ref SystemState state) =>
+            ref state.EntityManager.GetComponentDataRW<ZoneGraphHandover>(state.WorldUnmanaged.GetExistingUnmanagedSystem<ZoneGraphPublishSystem>()).ValueRW;
 
         /* Builds and publishes all changes at once. For tools and tests, not for the running game. */
         public static void CompleteBuild(World world)
@@ -116,10 +116,10 @@ namespace Runtime.ZoneGraphData
                 Replaced = registry.Replaced,
             }, new ZoneGraphRegionBuild.Input
             {
-                State = _state, Previous = GetPublisher(ref state).Newest, Settings = _usedSettings, Generation = _generation == uint.MaxValue ? 1 : _generation + 1,
+                State = _state, Previous = GetHandover(ref state).Newest, Settings = _usedSettings, Generation = _generation == uint.MaxValue ? 1 : _generation + 1,
                 IsReset = !_usedSettings.Equals(_builtSettings), LookAtAll = _lookAtAll, NewlyReplaced = registry.NewlyReplaced.AsArray(),
             }, BuildDependency);
-            GetPublisher(ref state).BuildHandle = _build.Handle;
+            GetHandover(ref state).BuildHandle = _build.Handle;
             registry.NewlyReplaced.Clear();
             _builtSettings = _usedSettings;
             _lookAtAll = false;
@@ -147,7 +147,7 @@ namespace Runtime.ZoneGraphData
                 _generation = _generation == uint.MaxValue ? 1 : _generation + 1;
                 SampledRoadCount = report.SampledRoads;
                 BuiltRegionCount = report.BuiltRegions;
-                GetPublisher(ref state).SetNext(_build.Update);
+                GetHandover(ref state).SetNext(_build.Update);
                 state.WorldUnmanaged.ResolveSystemStateRef(state.WorldUnmanaged.GetExistingUnmanagedSystem<ZoneGraphPublishSystem>()).Enabled = true;
             }
             _build.Dispose();

@@ -21,52 +21,36 @@ namespace Runtime.ZoneGraphNavigationSystems
     [BurstCompile]
     public partial struct ZoneGraphPublishSystem : ISystem
     {
-        private ZoneGraphUpdate _next;
-        private ZoneGraph _current;
-
         public void OnCreate(ref SystemState state)
         {
             // On the system's own entity: Unity copies ordinary entities of the editor world into the game when Play Mode starts,
             // which would give the game a second singleton.
             state.EntityManager.AddComponentData(state.SystemHandle, new ZoneGraphDataSource { RoadRegions = new NativeHashMap<ulong, int>(16, Allocator.Persistent) });
             state.EntityManager.AddComponentData(state.SystemHandle, ZoneLaneStates.Create(Allocator.Persistent));
+            state.EntityManager.AddComponentData(state.SystemHandle, new ZoneGraphHandover());
             state.Enabled = false;
-        }
-
-        /* Version of the graph, 0 before the first one. */
-        public readonly uint Published => _current.Version;
-        internal readonly bool HasNext => _next.IsCreated;
-        /* Of the running build. Its jobs read the newest graph, so it must end before that is freed at the end of the world. Either system may
-           be destroyed first. */
-        internal JobHandle BuildHandle;
-        /* What the next build starts from. */
-        internal readonly ZoneGraph Newest => _next.IsCreated ? _next.Graph : _current;
-
-        /* Takes over the update. */
-        internal void SetNext(ZoneGraphUpdate update)
-        {
-            if (_next.IsCreated) throw new System.InvalidOperationException("The graph before was not published.");
-            _next = update;
         }
 
         [BurstCompile]
         public void OnUpdate(ref SystemState state)
         {
             state.Enabled = false;
-            if (!_next.IsCreated) return;
-            var update = _next;
-            var old = _current;
-            _current = update.Graph;
-            _next = default;
+            ref var handover = ref state.EntityManager.GetComponentDataRW<ZoneGraphHandover>(state.SystemHandle).ValueRW;
+            if (!handover.HasNext) return;
+            var update = handover.Next;
+            var old = handover.Current;
+            var current = update.Graph;
+            handover.Current = current;
+            handover.Next = default;
             // Jobs hold a copy of the table and do not see this change. Asking for write access puts all of them into state.Dependency.
             ref var source = ref SystemAPI.GetSingletonRW<ZoneGraphDataSource>().ValueRW;
-            source.Graph = _current;
+            source.Graph = current;
             state.Dependency = new MoveRoadsJob { Update = update, RoadRegions = source.RoadRegions }.Schedule(state.Dependency);
             if (old.IsCreated)
             {
                 state.Dependency = new RepairAgentsJob
                 {
-                    Old = old, New = _current, RoadRegions = source.RoadRegions.AsReadOnly(), States = SystemAPI.GetSingleton<ZoneLaneStates>().AsReadOnly(), Time = SystemAPI.Time.ElapsedTime,
+                    Old = old, New = current, RoadRegions = source.RoadRegions.AsReadOnly(), States = SystemAPI.GetSingleton<ZoneLaneStates>().AsReadOnly(), Time = SystemAPI.Time.ElapsedTime,
                 }.ScheduleParallel(state.Dependency);
             }
             state.Dependency = new RetireJob { Update = update, Old = old }.Schedule(state.Dependency);
@@ -74,10 +58,11 @@ namespace Runtime.ZoneGraphNavigationSystems
 
         public void OnDestroy(ref SystemState state)
         {
-            BuildHandle.Complete();
+            var handover = state.EntityManager.GetComponentData<ZoneGraphHandover>(state.SystemHandle);
+            handover.BuildHandle.Complete();
             state.EntityManager.CompleteAllTrackedJobs();
-            if (_next.IsCreated) _next.Abandon();
-            if (_current.IsCreated) ZoneGraphUpdate.DisposeAll(_current);
+            if (handover.HasNext) handover.Next.Abandon();
+            if (handover.Current.IsCreated) ZoneGraphUpdate.DisposeAll(handover.Current);
             state.EntityManager.GetComponentData<ZoneGraphDataSource>(state.SystemHandle).RoadRegions.Dispose();
             state.EntityManager.GetComponentData<ZoneLaneStates>(state.SystemHandle).Dispose();
         }
