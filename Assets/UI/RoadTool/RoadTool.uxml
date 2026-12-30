@@ -1,0 +1,27 @@
+<ui:UXML xmlns:ui="UnityEngine.UIElements" xmlns:uie="UnityEditor.UIElements" editor-extension-mode="False">
+    <Style src="RoadTool.uss" />
+    <ui:VisualElement name="screen" class="screen" picking-mode="Ignore">
+        <ui:VisualElement name="markers" class="markers" picking-mode="Ignore" />
+        <ui:VisualElement name="panel" class="panel">
+            <ui:Label text="Roads" class="title" />
+            <ui:VisualElement class="row">
+                <ui:Button name="build" text="Build" class="mode" focusable="false" />
+                <ui:Button name="remove" text="Remove" class="mode" focusable="false" />
+            </ui:VisualElement>
+            <ui:VisualElement name="build-settings">
+                <ui:DropdownField name="profile" label="Lanes" focusable="false" />
+                <ui:Toggle name="crossings" label="Connect crossings" focusable="false" />
+                <ui:VisualElement name="start-section">
+                    <ui:Label text="Start" class="heading" />
+                    <ui:VisualElement name="start-options" />
+                </ui:VisualElement>
+                <ui:VisualElement name="end-section">
+                    <ui:Label text="End" class="heading" />
+                    <ui:VisualElement name="end-options" />
+                </ui:VisualElement>
+            </ui:VisualElement>
+            <ui:Label name="status" class="status" />
+            <ui:Label name="help" class="help" />
+        </ui:VisualElement>
+    </ui:VisualElement>
+</ui:UXML>

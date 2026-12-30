@@ -563,18 +563,19 @@ namespace ZoneGraphTests
             }
         }
 
-        /* Files of the version before timers have no count of them. */
+        /* Version 1 has no count of timers, 1 and 2 do not say whether the game changed a profile. */
         [Test]
-        public void SaveFileOfVersion1_StillLoads()
+        public void SaveFileOfAnOldVersion_StillLoads([Values(1, 2)] int version)
         {
             var road = AddRoad(OneWay(Walk), new float3(0, 0, 0), new float3(0, 0, 20));
             using var stream = new MemoryStream();
             using (var writer = new BinaryWriter(stream, System.Text.Encoding.UTF8, true)) ZoneGraphSave.Write(Entities, writer);
             var file = stream.ToArray();
             var body = file.Skip(20).ToList();
-            int atCount = 8 + 4 + 4 + (8 + 4 + 11) + 4 + (8 + 1 + 1 + 4); // id counter, replaced, one profile of one lane, roads, begin of the road
+            int atCount = 8 + 4 + 4 + (8 + 1 + 4 + 11) + 4 + (8 + 1 + 1 + 4); // id counter, replaced, one profile of one lane, roads, begin of the road
             Assert.AreEqual(0, BitConverter.ToInt32(body.ToArray(), atCount));
-            body.RemoveRange(atCount, 4);
+            if (version == 1) body.RemoveRange(atCount, 4);
+            body.RemoveAt(8 + 4 + 4 + 8);
             var bytes = body.ToArray();
             ulong checksum;
             unsafe
@@ -585,7 +586,7 @@ namespace ZoneGraphTests
                     checksum = hash.x | (ulong)hash.y << 32;
                 }
             }
-            var old = file.Take(4).Concat(BitConverter.GetBytes(1)).Concat(BitConverter.GetBytes(bytes.Length)).Concat(BitConverter.GetBytes(checksum)).Concat(bytes).ToArray();
+            var old = file.Take(4).Concat(BitConverter.GetBytes(version)).Concat(BitConverter.GetBytes(bytes.Length)).Concat(BitConverter.GetBytes(checksum)).Concat(bytes).ToArray();
             using var other = new AgentWorld();
             ZoneGraphSave.Read(other.World, new BinaryReader(new MemoryStream(old)));
             Assert.AreEqual(1, other.Graph.Value.Lanes.Length);

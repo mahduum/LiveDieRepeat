@@ -1,0 +1,66 @@
+.screen { flex-grow: 1; }
+.markers { position: absolute; left: 0; top: 0; right: 0; bottom: 0; }
+
+.panel {
+    position: absolute;
+    left: 16px;
+    top: 16px;
+    width: 300px;
+    padding: 14px 14px 20px 14px;
+    background-color: rgba(24, 28, 34, 0.92);
+    border-radius: 8px;
+    color: rgb(230, 234, 240);
+    font-size: 14px;
+}
+
+.title { font-size: 18px; -unity-font-style: bold; margin-bottom: 8px; }
+.heading { color: rgb(150, 162, 178); margin-top: 10px; margin-bottom: 2px; }
+.row { flex-direction: row; margin-bottom: 8px; }
+.panel .unity-label { color: rgb(230, 234, 240); }
+.panel .heading { color: rgb(150, 162, 178); }
+
+.mode, .option {
+    background-color: rgb(48, 55, 66);
+    color: rgb(230, 234, 240);
+    border-width: 1px;
+    border-color: rgb(48, 55, 66);
+    border-radius: 5px;
+    padding: 6px 8px;
+    margin: 0 0 4px 0;
+}
+
+.mode { flex-grow: 1; flex-basis: 0; margin-right: 4px; }
+.option { flex-shrink: 0; -unity-text-align: middle-left; white-space: normal; }
+.mode:hover, .option:hover { background-color: rgb(62, 71, 85); }
+.selected { background-color: rgb(24, 95, 165); border-color: rgb(110, 175, 240); }
+.selected:hover { background-color: rgb(30, 108, 185); }
+.blocked { color: rgb(240, 160, 140); }
+
+.status { flex-shrink: 0; margin-top: 10px; white-space: normal; -unity-font-style: bold; }
+.panel .status-problem { color: rgb(255, 150, 125); }
+.help { flex-shrink: 0; margin-top: 8px; padding-bottom: 8px; font-size: 12px; white-space: normal; }
+.panel .help { color: rgb(150, 162, 178); }
+
+.marker {
+    position: absolute;
+    width: 24px;
+    height: 24px;
+    margin-left: -12px;
+    margin-top: -12px;
+    border-radius: 12px;
+    border-width: 2px;
+    border-color: rgb(230, 234, 240);
+    background-color: rgba(24, 28, 34, 0.8);
+    color: rgb(230, 234, 240);
+    font-size: 12px;
+    padding: 0;
+    -unity-text-align: middle-center;
+}
+
+.marker-selected { background-color: rgb(24, 95, 165); border-color: white; width: 30px; height: 30px; margin-left: -15px; margin-top: -15px; border-radius: 15px; }
+.marker-problem { background-color: rgb(165, 50, 35); border-color: rgb(255, 190, 175); }
+.hidden { display: none; }
+
+.panel .unity-base-field { margin: 0 0 6px 0; }
+.panel .unity-base-popup-field__input { background-color: rgb(48, 55, 66); border-color: rgb(80, 90, 105); color: rgb(230, 234, 240); }
+.panel .unity-base-popup-field__arrow { -unity-background-image-tint-color: rgb(230, 234, 240); }

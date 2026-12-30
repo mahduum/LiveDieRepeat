@@ -12,6 +12,7 @@
         "Unity.Scenes",
         "Unity.Splines",
         "ZoneGraph.Runtime",
+        "ZoneGraph.PlayerTools",
         "ZoneGraph.Authoring"
     ],
     "includePlatforms": [

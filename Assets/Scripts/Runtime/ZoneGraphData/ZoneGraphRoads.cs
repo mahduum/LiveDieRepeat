@@ -25,11 +25,11 @@ namespace Runtime.ZoneGraphData
         public static Entity Create(EntityManager entities, BlobAssetReference<LaneProfileBlobAsset> profile, NativeArray<ZoneRoadPoint> points,
             bool isClosed = false, ZoneGraphTagMask tags = default)
         {
-            CheckPoints(points);
+            ThrowIfPointsInvalid(points);
             ref var registry = ref GetRegistry(entities);
-            var road = new ZoneRoad { Id = ++registry.LastId, IsClosed = isClosed, Tags = tags, Profile = registry.Own(profile) };
+            var road = new ZoneRoad { Id = ++registry.LastId, IsClosed = isClosed, Tags = tags, Profile = registry.GetOwnedProfile(profile) };
             using var numbered = new NativeArray<ZoneRoadPoint>(points, Allocator.Temp);
-            Number(numbered, 0, 1);
+            AssignPointIds(numbered, 0, 1);
             return Create(entities, road, numbered);
         }
 
@@ -42,7 +42,7 @@ namespace Runtime.ZoneGraphData
         }
 
         /* The entity that is in the graph now: for a baked road that was changed, its copy. Null if the road was destroyed. */
-        public static Entity Resolve(EntityManager entities, Entity road)
+        public static Entity GetCurrentRoad(EntityManager entities, Entity road)
         {
             if (entities.HasComponent<ZoneRuntimeRoad>(road)) return road;
             ulong id = entities.GetComponentData<ZoneRoad>(road).Id;
@@ -120,14 +120,14 @@ namespace Runtime.ZoneGraphData
             return result;
         }
 
-        private static void Require(EntityManager entities, ref Entity road)
+        private static void GetCurrentRoadOrThrow(EntityManager entities, ref Entity road)
         {
-            var current = Resolve(entities, road);
+            var current = GetCurrentRoad(entities, road);
             if (current == Entity.Null) throw new ArgumentException("The road was destroyed.");
             road = current;
         }
 
-        private static void CheckPoints(NativeArray<ZoneRoadPoint> points)
+        private static void ThrowIfPointsInvalid(NativeArray<ZoneRoadPoint> points)
         {
             if (points.Length < 2) throw new ArgumentException("A road needs two points.");
             foreach (var point in points)
@@ -139,35 +139,103 @@ namespace Runtime.ZoneGraphData
 
         public static void Destroy(EntityManager entities, Entity road)
         {
-            road = Resolve(entities, road);
+            road = GetCurrentRoad(entities, road);
             if (road == Entity.Null) return;
-            BindJunctions(entities, ref road); // or its place at a junction would be free for another road, closed lanes included
+            AssignRoadsToJunctionEntries(entities, ref road); // or its place at a junction would be free for another road, closed lanes included
             ulong id = entities.GetComponentData<ZoneRoad>(road).Id;
             if (entities.HasComponent<ZoneRuntimeRoad>(road)) entities.DestroyEntity(road);
-            else Replace(entities, id);
+            else MarkBakedRoadReplaced(entities, id);
 
             foreach (var key in GetChangedLanes(entities, id)) SetLaneState(entities, key, default);
+        }
+
+        /* Destroys the road and takes it out of its junctions. A junction made in the game goes too when fewer than two roads are left. */
+        public static void RemoveRoad(EntityManager entities, Entity road)
+        {
+            road = GetCurrentRoad(entities, road);
+            if (road == Entity.Null) return;
+            AssignRoadsToJunctionEntries(entities, ref road);
+            ulong id = entities.GetComponentData<ZoneRoad>(road).Id;
+            using var none = new NativeList<FreeEnd>(Allocator.TempJob);
+            using var junctions = FindJunctions(entities, id, none, 0f);
+            Destroy(entities, road);
+            foreach (var found in junctions)
+            {
+                var junction = found;
+                GetCurrentRoadOrThrow(entities, ref junction);
+                junction = GetOrMakeRuntimeRoad(entities, junction);
+                KeepMatchingEntries(entities, junction, entry => entry.RoadId != id);
+                bool isBaked = entities.GetComponentData<ZoneRoad>(junction).Id >> 63 != 0;
+                if (!isBaked && entities.GetBuffer<ZoneJunctionEntry>(junction, true).Length < 2) Destroy(entities, junction);
+            }
+        }
+
+        /* Removes the road between two distances from its start (m), in a ring from the first one on. What is left becomes one or two roads with loose ends. */
+        public static void RemoveRoadPart(EntityManager entities, Entity road, float from, float to)
+        {
+            const float minRest = 1f;
+            GetCurrentRoadOrThrow(entities, ref road);
+            var data = entities.GetComponentData<ZoneRoad>(road);
+            if (data.Type != ZoneShapeType.Spline) throw new ArgumentException("Only a part of a road can be removed.");
+            var path = new ZoneRoadPath(entities.GetBuffer<ZoneRoadPoint>(road, true).AsNativeArray(), data.IsClosed);
+            if (data.IsClosed)
+            {
+                float length = path.Length, part = to >= from ? to - from : to - from + length;
+                if (part > length - minRest) { RemoveRoad(entities, road); return; }
+                path.FindCurve(from, out int curve, out float t);
+                if (!Split(entities, ref road, curve, t, 0f, out _)) { RemoveRoad(entities, road); return; }
+                path = new ZoneRoadPath(entities.GetBuffer<ZoneRoadPoint>(road, true).AsNativeArray(), false);
+                (from, to) = (0f, part);
+            }
+            if (from > to) (from, to) = (to, from);
+            if (to < path.Length - minRest)
+            {
+                path.FindCurve(to, out int curve, out float t);
+                Split(entities, ref road, curve, t, 0f, out _);
+            }
+            if (from > minRest)
+            {
+                path = new ZoneRoadPath(entities.GetBuffer<ZoneRoadPoint>(road, true).AsNativeArray(), false); // the curve that was cut has other times now
+                path.FindCurve(from, out int curve, out float t);
+                if (Split(entities, ref road, curve, t, 0f, out var middle)) road = middle;
+            }
+            RemoveRoad(entities, road);
+        }
+
+        /* Drops the entries of a junction that belongs to the game which the filter refuses, and forgets the states of their lanes. */
+        private static void KeepMatchingEntries(EntityManager entities, Entity junction, Func<ZoneJunctionEntry, bool> filter)
+        {
+            var old = new NativeList<ZoneJunctionEntry>(Allocator.Temp);
+            old.AddRange(entities.GetBuffer<ZoneJunctionEntry>(junction, true).AsNativeArray());
+            var kept = new NativeList<ZoneJunctionEntry>(Allocator.Temp);
+            foreach (var entry in old) if (filter(entry)) kept.Add(entry);
+            if (kept.Length == old.Length) return;
+            var buffer = entities.GetBuffer<ZoneJunctionEntry>(junction);
+            buffer.Clear();
+            buffer.AddRange(kept.AsArray());
+            UpdateLaneStates(entities, entities.GetComponentData<ZoneRoad>(junction).Id, old, kept);
         }
 
         /* Moves the road. Its ends keep their identity, and with them the lanes. */
         public static void SetPoints(EntityManager entities, ref Entity road, NativeArray<ZoneRoadPoint> points)
         {
-            CheckPoints(points);
+            ThrowIfPointsInvalid(points);
             using var numbered = new NativeArray<ZoneRoadPoint>(points, Allocator.Temp); // may come from a buffer that moves now
-            BindJunctions(entities, ref road);
-            road = TakeOver(entities, road);
+            AssignRoadsToJunctionEntries(entities, ref road);
+            road = GetOrMakeRuntimeRoad(entities, road);
             var buffer = entities.GetBuffer<ZoneRoadPoint>(road);
-            Number(numbered, buffer[0].Id, buffer[buffer.Length - 1].Id);
+            AssignPointIds(numbered, buffer[0].Id, buffer[buffer.Length - 1].Id);
             buffer.Clear();
             buffer.AddRange(numbered);
         }
 
-        public static void SetProfile(EntityManager entities, ref Entity road, BlobAssetReference<LaneProfileBlobAsset> profile)
+        /* `hasOwnLanes`: the profile was changed for this road, so loading a save keeps its lanes instead of taking those of the game's profile with the same id. */
+        public static void SetProfile(EntityManager entities, ref Entity road, BlobAssetReference<LaneProfileBlobAsset> profile, bool hasOwnLanes = false)
         {
-            Require(entities, ref road);
-            road = TakeOver(entities, road);
+            GetCurrentRoadOrThrow(entities, ref road);
+            road = GetOrMakeRuntimeRoad(entities, road);
             var data = entities.GetComponentData<ZoneRoad>(road);
-            data.Profile = GetRegistry(entities).Own(profile);
+            data.Profile = GetRegistry(entities).GetOwnedProfile(profile, hasOwnLanes);
             entities.SetComponentData(road, data);
         }
 
@@ -176,55 +244,64 @@ namespace Runtime.ZoneGraphData
         public static bool Split(EntityManager entities, ref Entity road, int curve, float t, float setback, out Entity second)
         {
             second = Entity.Null;
-            BindJunctions(entities, ref road);
+            AssignRoadsToJunctionEntries(entities, ref road);
             var data = entities.GetComponentData<ZoneRoad>(road);
-            var points = new NativeList<ZoneRoadPoint>(Allocator.Temp);
-            points.AddRange(entities.GetBuffer<ZoneRoadPoint>(road, true).AsNativeArray());
-            if (data.Type != ZoneShapeType.Spline || points.Length < 2 || curve < 0 || curve >= (data.IsClosed ? points.Length : points.Length - 1)) return false;
+            var points = entities.GetBuffer<ZoneRoadPoint>(road, true).AsNativeArray();
+            if (data.Type != ZoneShapeType.Spline || points.Length < 2) return false;
             ushort first = points[0].Id, last = points[points.Length - 1].Id;
-            if (data.IsClosed) points.Add(points[0]);
-            Cut(points, curve, math.saturate(t), out var before, out var after);
+            if (!SplitPoints(points, data.IsClosed, curve, t, setback, out var before, out var after)) return false;
 
             if (data.IsClosed)
             {
-                // from the cut all round back to it
-                for (int i = 1; i < before.Length; i++)
-                {
-                    if (i == 1) after[after.Length - 1] = Join(after[after.Length - 1], before[0]);
-                    after.Add(before[i]);
-                }
-                if (!Trim(after, setback, true) || !Trim(after, setback, false)) return false;
                 var states = GetLaneStates(entities, data, first, last);
-                Forget(entities, data, first, last);
-                road = TakeOver(entities, road);
+                ForgetLaneStatesOfRoad(entities, data, first, last);
+                road = GetOrMakeRuntimeRoad(entities, road);
                 data.IsClosed = false;
                 data.Profile = entities.GetComponentData<ZoneRoad>(road).Profile;
                 last = (ushort)(first + 1);
-                Number(after.AsArray(), first, last);
+                AssignPointIds(after.AsArray(), first, last);
                 entities.SetComponentData(road, data);
-                Write(entities, road, after);
+                WritePoints(entities, road, after);
                 SetLaneStates(entities, data, first, last, states);
                 return true;
             }
 
-            if (!Trim(before, setback, false) || !Trim(after, setback, true)) return false;
             var laneStates = GetLaneStates(entities, data, first, last);
-            road = TakeOver(entities, road);
-            Number(before.AsArray(), first, last); // the same lanes as before, only shorter
-            Write(entities, road, before);
+            road = GetOrMakeRuntimeRoad(entities, road);
+            AssignPointIds(before.AsArray(), first, last); // the same lanes as before, only shorter
+            WritePoints(entities, road, before);
             second = Create(entities, data.Profile, after.AsArray(), false, data.Tags);
             CopyTimers(entities, road, second);
             SetLaneStates(entities, entities.GetComponentData<ZoneRoad>(second), 0, 1, laneStates);
-            Retarget(entities, new ZoneRoadEnd { Road = road }, new ZoneRoadEnd { Road = second });
+            ReassignJunctionEntry(entities, new ZoneRoadEnd { Road = road }, new ZoneRoadEnd { Road = second });
             return true;
+        }
+
+        /* What Split makes of the points. A ring only gets `after`: from the cut all round back to it. False: a part would be too short. */
+        internal static bool SplitPoints(NativeArray<ZoneRoadPoint> source, bool isClosed, int curve, float t, float setback,
+            out NativeList<ZoneRoadPoint> before, out NativeList<ZoneRoadPoint> after)
+        {
+            before = after = default;
+            if (source.Length < 2 || curve < 0 || curve >= (isClosed ? source.Length : source.Length - 1)) return false;
+            var points = new NativeList<ZoneRoadPoint>(Allocator.Temp);
+            points.AddRange(source);
+            if (isClosed) points.Add(points[0]);
+            CutCurve(points, curve, math.saturate(t), out before, out after);
+            if (!isClosed) return ShortenEnd(before, setback, false) && ShortenEnd(after, setback, true);
+            for (int i = 1; i < before.Length; i++)
+            {
+                if (i == 1) after[after.Length - 1] = JoinPoints(after[after.Length - 1], before[0]);
+                after.Add(before[i]);
+            }
+            return ShortenEnd(after, setback, true) && ShortenEnd(after, setback, false);
         }
 
         /* Joins two roads whose ends meet; `road` stays and `other` is destroyed. If the ends meet on both sides, or a road is joined with itself, the
            result is a ring. Its timers are those of `road`, or those of `other` if `road` has none. False when they do not meet or differ in lanes, tags or closed lanes. */
         public static bool Merge(EntityManager entities, ref Entity road, Entity other)
         {
-            BindJunctions(entities, ref road);
-            BindJunctions(entities, ref other);
+            AssignRoadsToJunctionEntries(entities, ref road);
+            AssignRoadsToJunctionEntries(entities, ref other);
             var a = entities.GetComponentData<ZoneRoad>(road);
             var b = entities.GetComponentData<ZoneRoad>(other);
             if (a.Type != ZoneShapeType.Spline || b.Type != ZoneShapeType.Spline || a.IsClosed || b.IsClosed || a.Tags != b.Tags) return false;
@@ -239,10 +316,10 @@ namespace Runtime.ZoneGraphData
             bool isAppended = true, isReversed = false;
             if (road != other)
             {
-                if (Meet(points[points.Length - 1], added[0])) { }
-                else if (Meet(points[points.Length - 1], added[added.Length - 1])) isReversed = true;
-                else if (Meet(added[added.Length - 1], points[0])) isAppended = false;
-                else if (Meet(added[0], points[0])) (isAppended, isReversed) = (false, true);
+                if (AreAtSamePlace(points[points.Length - 1], added[0])) { }
+                else if (AreAtSamePlace(points[points.Length - 1], added[added.Length - 1])) isReversed = true;
+                else if (AreAtSamePlace(added[added.Length - 1], points[0])) isAppended = false;
+                else if (AreAtSamePlace(added[0], points[0])) (isAppended, isReversed) = (false, true);
                 else return false;
                 if (!HaveSameLanes(ref a.Profile.Value, ref b.Profile.Value, isReversed)) return false;
 
@@ -254,33 +331,33 @@ namespace Runtime.ZoneGraphData
                     if (laneStates[i].IsClosed != otherState.IsClosed || laneStates[i].Tags != otherState.Tags) return false;
                 }
 
-                if (isReversed) Reverse(added.AsArray());
+                if (isReversed) ReversePoints(added.AsArray());
                 var from = isAppended ? points : added;
                 var to = isAppended ? added : points;
-                from[from.Length - 1] = Join(from[from.Length - 1], to[0]);
+                from[from.Length - 1] = JoinPoints(from[from.Length - 1], to[0]);
                 for (int i = 1; i < to.Length; i++) from.Add(to[i]);
                 points = from;
             }
 
-            bool isRing = points.Length > 2 && Meet(points[points.Length - 1], points[0]);
+            bool isRing = points.Length > 2 && AreAtSamePlace(points[points.Length - 1], points[0]);
             if (road == other && !isRing) return false;
             if (isRing)
             {
-                points[0] = Join(points[points.Length - 1], points[0]);
+                points[0] = JoinPoints(points[points.Length - 1], points[0]);
                 points.RemoveAt(points.Length - 1);
-                Forget(entities, a, first, last);
+                ForgetLaneStatesOfRoad(entities, a, first, last);
             }
-            road = TakeOver(entities, road);
-            Number(points.AsArray(), first, last);
+            road = GetOrMakeRuntimeRoad(entities, road);
+            AssignPointIds(points.AsArray(), first, last);
             a = entities.GetComponentData<ZoneRoad>(road);
             a.IsClosed = isRing;
             entities.SetComponentData(road, a);
-            Write(entities, road, points);
+            WritePoints(entities, road, points);
             if (isRing) SetLaneStates(entities, a, first, last, laneStates);
             if (road == other || b.Id == a.Id) return true;
             if (!entities.HasBuffer<ZoneLaneTimer>(road) || entities.GetBuffer<ZoneLaneTimer>(road, true).Length == 0) CopyTimers(entities, other, road);
             // the far end of the other road is now ours
-            Retarget(entities, new ZoneRoadEnd { Road = other, AtStart = isAppended == isReversed }, new ZoneRoadEnd { Road = road, AtStart = !isAppended });
+            ReassignJunctionEntry(entities, new ZoneRoadEnd { Road = other, AtStart = isAppended == isReversed }, new ZoneRoadEnd { Road = road, AtStart = !isAppended });
             Destroy(entities, other);
             return true;
         }
@@ -288,7 +365,7 @@ namespace Runtime.ZoneGraphData
         /* Lanes through the junction are found from the road ends alone. */
         public static Entity CreateJunction(EntityManager entities, NativeArray<ZoneRoadEnd> ends, ZoneLaneRestrictions restrictions = default, ZoneGraphTagMask tags = default)
         {
-            CheckEnds(entities, ends);
+            ThrowIfEndsInvalid(entities, ends);
             var road = new ZoneRoad { Id = ++GetRegistry(entities).LastId, Type = ZoneShapeType.Junction, Tags = tags };
             var junction = Create(entities, road, default(NativeArray<ZoneJunctionEntry>));
             UpdateJunction(entities, ref junction, ends, restrictions);
@@ -307,17 +384,17 @@ namespace Runtime.ZoneGraphData
            `restrictions` is for new ones. */
         public static void UpdateJunction(EntityManager entities, ref Entity junction, NativeArray<ZoneRoadEnd> ends, ZoneLaneRestrictions restrictions = default)
         {
-            Require(entities, ref junction);
-            CheckEnds(entities, ends);
+            GetCurrentRoadOrThrow(entities, ref junction);
+            ThrowIfEndsInvalid(entities, ends);
             var current = new NativeArray<ZoneRoadEnd>(ends, Allocator.Temp);
             for (int i = 0; i < current.Length; i++)
             {
                 var end = current[i];
-                BindJunctions(entities, ref end.Road);
+                AssignRoadsToJunctionEntries(entities, ref end.Road);
                 current[i] = end;
             }
-            Require(entities, ref junction); // binding may have replaced it
-            junction = TakeOver(entities, junction);
+            GetCurrentRoadOrThrow(entities, ref junction); // binding may have replaced it
+            junction = GetOrMakeRuntimeRoad(entities, junction);
             var old = new NativeList<ZoneJunctionEntry>(Allocator.Temp);
             old.AddRange(entities.GetBuffer<ZoneJunctionEntry>(junction, true).AsNativeArray());
             int nextId = entities.GetComponentData<ZoneRuntimeRoad>(junction).NextEntryId;
@@ -325,14 +402,7 @@ namespace Runtime.ZoneGraphData
             foreach (var end in current)
             {
                 var road = entities.GetComponentData<ZoneRoad>(end.Road);
-                var points = entities.GetBuffer<ZoneRoadPoint>(end.Road, true).AsNativeArray();
-                var point = points[end.AtStart ? 0 : points.Length - 1];
-                float3 direction = ZoneShapeUtilities.GetEndDirection(points, end.AtStart);
-                var entry = new ZoneJunctionEntry
-                {
-                    Position = point.Position, Forward = end.AtStart ? -direction : direction, Up = point.Up, Profile = road.Profile, ReverseProfile = end.AtStart,
-                    Restrictions = restrictions, RoadId = road.Id, AtRoadStart = end.AtStart,
-                };
+                var entry = MakeEntry(road, entities.GetBuffer<ZoneRoadPoint>(end.Road, true).AsNativeArray(), end.AtStart, restrictions);
                 int known = -1;
                 for (int i = 0; i < old.Length; i++)
                 {
@@ -346,7 +416,7 @@ namespace Runtime.ZoneGraphData
             for (int i = 0; i < entries.Length; i++)
             {
                 var entry = entries[i];
-                entry.Profile = GetRegistry(entities).Own(entry.Profile);
+                entry.Profile = GetRegistry(entities).GetOwnedProfile(entry.Profile);
                 entries[i] = entry;
             }
             var buffer = entities.GetBuffer<ZoneJunctionEntry>(junction);
@@ -356,13 +426,94 @@ namespace Runtime.ZoneGraphData
             UpdateLaneStates(entities, entities.GetComponentData<ZoneRoad>(junction).Id, old, entries);
         }
 
-        private static void CheckEnds(EntityManager entities, NativeArray<ZoneRoadEnd> ends)
+        /* `points` and `road` belong together. The id is left to the caller. */
+        internal static ZoneJunctionEntry MakeEntry(in ZoneRoad road, NativeArray<ZoneRoadPoint> points, bool atStart, ZoneLaneRestrictions restrictions)
+        {
+            var point = points[atStart ? 0 : points.Length - 1];
+            float3 direction = ZoneShapeUtilities.GetEndDirection(points, atStart);
+            return new ZoneJunctionEntry
+            {
+                Position = point.Position, Forward = atStart ? -direction : direction, Up = point.Up, Profile = road.Profile, ReverseProfile = atStart,
+                Restrictions = restrictions, RoadId = road.Id, AtRoadStart = atStart,
+            };
+        }
+
+        /* Adds a road end to a junction and leaves all others as they are, also openings that no road uses yet (unlike UpdateJunction). */
+        public static void JoinJunction(EntityManager entities, ref Entity junction, ZoneRoadEnd end, ZoneLaneRestrictions restrictions = default)
+        {
+            GetCurrentRoadOrThrow(entities, ref junction);
+            GetCurrentRoadOrThrow(entities, ref end.Road);
+            junction = GetOrMakeRuntimeRoad(entities, junction);
+            var road = entities.GetComponentData<ZoneRoad>(end.Road);
+            foreach (var known in entities.GetBuffer<ZoneJunctionEntry>(junction, true))
+            {
+                if (known.RoadId == road.Id && known.AtRoadStart == end.AtStart) return;
+            }
+            int nextId = entities.GetComponentData<ZoneRuntimeRoad>(junction).NextEntryId;
+            if (nextId > ushort.MaxValue) throw new InvalidOperationException("The junction has used up its entry ids.");
+            var entry = MakeEntry(road, entities.GetBuffer<ZoneRoadPoint>(end.Road, true).AsNativeArray(), end.AtStart, restrictions);
+            entry.Id = (ushort)nextId;
+            entry.Profile = GetRegistry(entities).GetOwnedProfile(entry.Profile);
+            entities.GetBuffer<ZoneJunctionEntry>(junction).Add(entry);
+            entities.SetComponentData(junction, new ZoneRuntimeRoad { NextEntryId = nextId + 1 });
+        }
+
+        /* To be called after the ends of roads at a junction were moved or got other lanes: takes both over into their entries. All other entries stay. */
+        public static void UpdateJunctionEntries(EntityManager entities, ref Entity junction, NativeArray<ZoneRoadEnd> movedEnds)
+        {
+            GetCurrentRoadOrThrow(entities, ref junction);
+            junction = GetOrMakeRuntimeRoad(entities, junction);
+            var old = new NativeList<ZoneJunctionEntry>(Allocator.Temp);
+            old.AddRange(entities.GetBuffer<ZoneJunctionEntry>(junction, true).AsNativeArray());
+            var entries = new NativeList<ZoneJunctionEntry>(Allocator.Temp);
+            entries.AddRange(old.AsArray());
+            foreach (var end in movedEnds)
+            {
+                var data = entities.GetComponentData<ZoneRoad>(end.Road);
+                for (int i = 0; i < entries.Length; i++)
+                {
+                    if (entries[i].RoadId != data.Id || entries[i].AtRoadStart != end.AtStart) continue;
+                    var entry = MakeEntry(data, entities.GetBuffer<ZoneRoadPoint>(end.Road, true).AsNativeArray(), end.AtStart, entries[i].Restrictions);
+                    entry.Id = entries[i].Id;
+                    entry.Profile = GetRegistry(entities).GetOwnedProfile(entry.Profile);
+                    entries[i] = entry;
+                }
+            }
+            var buffer = entities.GetBuffer<ZoneJunctionEntry>(junction);
+            buffer.Clear();
+            buffer.AddRange(entries.AsArray());
+            UpdateLaneStates(entities, entities.GetComponentData<ZoneRoad>(junction).Id, old, entries);
+        }
+
+        /* Gives an opening that no road uses to a road end that lies there. */
+        public static void UseOpening(EntityManager entities, ref Entity junction, ushort entryId, ZoneRoadEnd end)
+        {
+            GetCurrentRoadOrThrow(entities, ref junction);
+            GetCurrentRoadOrThrow(entities, ref end.Road);
+            junction = GetOrMakeRuntimeRoad(entities, junction);
+            ulong road = entities.GetComponentData<ZoneRoad>(end.Road).Id;
+            var entries = entities.GetBuffer<ZoneJunctionEntry>(junction);
+            for (int i = 0; i < entries.Length; i++)
+            {
+                var entry = entries[i];
+                if (entry.Id != entryId) continue;
+                if (entry.RoadId == road && entry.AtRoadStart == end.AtStart) return; // found by AssignRoadsToJunctionEntries
+                if (entry.RoadId != 0) throw new ArgumentException("The opening is in use.");
+                entry.RoadId = road;
+                entry.AtRoadStart = end.AtStart;
+                entries[i] = entry;
+                return;
+            }
+            throw new ArgumentException("The junction has no such opening.");
+        }
+
+        private static void ThrowIfEndsInvalid(EntityManager entities, NativeArray<ZoneRoadEnd> ends)
         {
             using var known = new NativeHashSet<(ulong, bool)>(math.max(1, ends.Length), Allocator.Temp);
             foreach (var end in ends)
             {
                 var road = end.Road;
-                Require(entities, ref road);
+                GetCurrentRoadOrThrow(entities, ref road);
                 if (!known.Add((entities.GetComponentData<ZoneRoad>(road).Id, end.AtStart))) throw new ArgumentException("A road end is given twice.");
             }
         }
@@ -376,16 +527,16 @@ namespace Runtime.ZoneGraphData
             {
                 var state = GetLaneState(entities, key);
                 SetLaneState(entities, key, default);
-                int oldStart = Find(old, key.StartEntry), oldEnd = Find(old, key.EndEntry), start = Find(entries, key.StartEntry), end = Find(entries, key.EndEntry);
+                int oldStart = FindEntryIndex(old, key.StartEntry), oldEnd = FindEntryIndex(old, key.EndEntry), start = FindEntryIndex(entries, key.StartEntry), end = FindEntryIndex(entries, key.EndEntry);
                 if (oldStart < 0 || oldEnd < 0 || start < 0 || end < 0) continue;
                 var newKey = key;
-                newKey.Ordinal = Translate(old[oldStart], entries[start], key.Ordinal >> 16) << 16 | Translate(old[oldEnd], entries[end], key.Ordinal & 0xffff);
+                newKey.Ordinal = TranslateLaneId(old[oldStart], entries[start], key.Ordinal >> 16) << 16 | TranslateLaneId(old[oldEnd], entries[end], key.Ordinal & 0xffff);
                 updated.Add((newKey, state));
             }
             foreach (var (key, state) in updated) SetLaneState(entities, key, state);
         }
 
-        private static int Find(in NativeList<ZoneJunctionEntry> entries, ushort id)
+        private static int FindEntryIndex(in NativeList<ZoneJunctionEntry> entries, ushort id)
         {
             for (int i = 0; i < entries.Length; i++)
             {
@@ -394,11 +545,18 @@ namespace Runtime.ZoneGraphData
             return -1;
         }
 
-        /* Lane id in the profile of the new entry. Only if both have the same lanes; otherwise the id is all there is. */
-        private static uint Translate(in ZoneJunctionEntry from, in ZoneJunctionEntry to, uint laneId)
+        /* Lane id in the profile of the new entry. Only if both have the same lanes or lanes were added; otherwise the id is all there is. */
+        private static uint TranslateLaneId(in ZoneJunctionEntry from, in ZoneJunctionEntry to, uint laneId)
         {
             using var before = GetLanes(from);
             using var after = GetLanes(to);
+            if (after.Length > before.Length && laneId < before.Length && !ZoneShapeUtilities.HasUniqueLaneIds(before) && ZoneShapeUtilities.HasUniqueLaneIds(after))
+            {
+                // when a lane was added, the others got their place in the profile as id, see ZoneRoadPlanner. The entry may count from the other side.
+                int id = from.ReverseProfile ? before.Length - 1 - (int)laneId : (int)laneId;
+                var old = before[(int)laneId];
+                foreach (var lane in after) if (lane._id == id && lane._direction == old._direction && lane._tags.Mask == old._tags.Mask) return (uint)id;
+            }
             if (before.Length != after.Length) return laneId;
             int place = ZoneShapeUtilities.HasUniqueLaneIds(before) ? -1 : (int)laneId;
             for (int i = 0; i < before.Length; i++)
@@ -454,8 +612,8 @@ namespace Runtime.ZoneGraphData
                     throw new ArgumentException("The time of a timer is not valid.");
             }
             using var copy = new NativeArray<ZoneLaneTimer>(timers, Allocator.Temp); // may come from a buffer that moves now
-            Require(entities, ref road);
-            road = TakeOver(entities, road);
+            GetCurrentRoadOrThrow(entities, ref road);
+            road = GetOrMakeRuntimeRoad(entities, road);
             var buffer = entities.HasBuffer<ZoneLaneTimer>(road) ? entities.GetBuffer<ZoneLaneTimer>(road) : entities.AddBuffer<ZoneLaneTimer>(road);
             buffer.Clear();
             buffer.AddRange(copy);
@@ -615,11 +773,11 @@ namespace Runtime.ZoneGraphData
         }
 
         /* The road itself, or for a baked road a copy with the same id that replaces it. */
-        private static Entity TakeOver(EntityManager entities, Entity road)
+        private static Entity GetOrMakeRuntimeRoad(EntityManager entities, Entity road)
         {
             if (entities.HasComponent<ZoneRuntimeRoad>(road)) return road;
             var data = entities.GetComponentData<ZoneRoad>(road);
-            if (data.Profile.IsCreated) data.Profile = GetRegistry(entities).Own(data.Profile);
+            if (data.Profile.IsCreated) data.Profile = GetRegistry(entities).GetOwnedProfile(data.Profile);
             using var points = entities.GetBuffer<ZoneRoadPoint>(road, true).ToNativeArray(Allocator.Temp);
             Entity copy;
             if (entities.HasBuffer<ZoneJunctionEntry>(road))
@@ -629,7 +787,7 @@ namespace Runtime.ZoneGraphData
                 for (int i = 0; i < entries.Length; i++)
                 {
                     var entry = entries[i];
-                    if (entry.Profile.IsCreated) entry.Profile = GetRegistry(entities).Own(entry.Profile);
+                    if (entry.Profile.IsCreated) entry.Profile = GetRegistry(entities).GetOwnedProfile(entry.Profile);
                     entries.AsSpan()[i] = entry;
                     nextId = math.max(nextId, entry.Id + 1);
                 }
@@ -639,11 +797,11 @@ namespace Runtime.ZoneGraphData
             }
             else copy = Create(entities, data, points);
             CopyTimers(entities, road, copy);
-            Replace(entities, data.Id);
+            MarkBakedRoadReplaced(entities, data.Id);
             return copy;
         }
 
-        private static ZoneGraphBuildSettings GetSettings(World world) =>
+        internal static ZoneGraphBuildSettings GetSettings(World world) =>
             world.Unmanaged.GetUnsafeSystemRef<ZoneGraphBuildSystem>(world.GetExistingSystem<ZoneGraphBuildSystem>()).Settings;
 
         internal static ref ZoneRoadRegistry GetRegistry(EntityManager entities)
@@ -653,9 +811,9 @@ namespace Runtime.ZoneGraphData
             return ref query.GetSingletonRW<ZoneRoadRegistry>().ValueRW;
         }
 
-        private static void Replace(EntityManager entities, ulong id) => GetRegistry(entities).Replace(id);
+        private static void MarkBakedRoadReplaced(EntityManager entities, ulong id) => GetRegistry(entities).Replace(id);
 
-        private static void Write(EntityManager entities, Entity road, NativeList<ZoneRoadPoint> points)
+        private static void WritePoints(EntityManager entities, Entity road, NativeList<ZoneRoadPoint> points)
         {
             var buffer = entities.GetBuffer<ZoneRoadPoint>(road);
             buffer.Clear();
@@ -663,7 +821,7 @@ namespace Runtime.ZoneGraphData
         }
 
         /* Only the ids of the ends matter, those between must just be different. */
-        private static void Number(NativeArray<ZoneRoadPoint> points, ushort first, ushort last)
+        internal static void AssignPointIds(NativeArray<ZoneRoadPoint> points, ushort first, ushort last)
         {
             int next = 0;
             for (int i = 0; i < points.Length; i++)
@@ -676,16 +834,16 @@ namespace Runtime.ZoneGraphData
             }
         }
 
-        private static bool Meet(in ZoneRoadPoint a, in ZoneRoadPoint b) => math.distance(a.Position, b.Position) < 0.25f;
+        private static bool AreAtSamePlace(in ZoneRoadPoint a, in ZoneRoadPoint b) => math.distance(a.Position, b.Position) < 0.25f;
 
         /* One point from the end of a road and the start of the next one. */
-        private static ZoneRoadPoint Join(in ZoneRoadPoint end, in ZoneRoadPoint start) => new ZoneRoadPoint
+        private static ZoneRoadPoint JoinPoints(in ZoneRoadPoint end, in ZoneRoadPoint start) => new ZoneRoadPoint
         {
             Position = (end.Position + start.Position) * 0.5f, HandleIn = end.HandleIn, HandleOut = start.HandleOut,
             Up = ZoneShapeUtilities.SafeDirection(end.Up + start.Up, end.Up), Id = end.Id,
         };
 
-        private static void Reverse(NativeArray<ZoneRoadPoint> points)
+        private static void ReversePoints(NativeArray<ZoneRoadPoint> points)
         {
             for (int i = 0, k = points.Length - 1; i <= k; i++, k--)
             {
@@ -697,7 +855,7 @@ namespace Runtime.ZoneGraphData
             }
         }
 
-        private static bool HaveSameLanes(ref LaneProfileBlobAsset a, ref LaneProfileBlobAsset b, bool isReversed)
+        internal static bool HaveSameLanes(ref LaneProfileBlobAsset a, ref LaneProfileBlobAsset b, bool isReversed)
         {
             int count = a.LaneDescriptions.Length;
             if (count != b.LaneDescriptions.Length) return false;
@@ -717,9 +875,9 @@ namespace Runtime.ZoneGraphData
 
         /* Entries of baked junctions do not know their road. Before the ends of a road change, the junctions that it may belong to get all their entries
            assigned, each to the road end that is there. Happens once per junction. */
-        private static void BindJunctions(EntityManager entities, ref Entity road)
+        private static void AssignRoadsToJunctionEntries(EntityManager entities, ref Entity road)
         {
-            Require(entities, ref road);
+            GetCurrentRoadOrThrow(entities, ref road);
             using var ends = new NativeList<FreeEnd>(Allocator.TempJob);
             AddEnds(entities.GetComponentData<ZoneRoad>(road), entities.GetBuffer<ZoneRoadPoint>(road, true).AsNativeArray(), ends);
             if (ends.Length == 0) return;
@@ -746,7 +904,7 @@ namespace Runtime.ZoneGraphData
             }.Run(query);
             foreach (var junction in toBind)
             {
-                var entries = entities.GetBuffer<ZoneJunctionEntry>(TakeOver(entities, junction)).AsNativeArray();
+                var entries = entities.GetBuffer<ZoneJunctionEntry>(GetOrMakeRuntimeRoad(entities, junction)).AsNativeArray();
                 for (int i = 0; i < entries.Length; i++)
                 {
                     var entry = entries[i];
@@ -829,7 +987,7 @@ namespace Runtime.ZoneGraphData
         }
 
         /* De Casteljau: both parts together have exactly the shape of the whole. */
-        private static void Cut(in NativeList<ZoneRoadPoint> points, int curve, float t, out NativeList<ZoneRoadPoint> before, out NativeList<ZoneRoadPoint> after)
+        private static void CutCurve(in NativeList<ZoneRoadPoint> points, int curve, float t, out NativeList<ZoneRoadPoint> before, out NativeList<ZoneRoadPoint> after)
         {
             before = new NativeList<ZoneRoadPoint>(Allocator.Temp);
             after = new NativeList<ZoneRoadPoint>(Allocator.Temp);
@@ -853,7 +1011,7 @@ namespace Runtime.ZoneGraphData
             }
 
             // A cut on a control point: a curve without length would have no direction.
-            bool isAtFrom = IsPoint(first, cut), isAtTo = !isAtFrom && IsPoint(cut, last);
+            bool isAtFrom = IsZeroLengthCurve(first, cut), isAtTo = !isAtFrom && IsZeroLengthCurve(cut, last);
             for (int i = 0; i < curve; i++) before.Add(points[i]);
             before.Add(isAtFrom || isAtTo ? from : first);
             if (!isAtFrom) before.Add(isAtTo ? to : cut);
@@ -862,14 +1020,14 @@ namespace Runtime.ZoneGraphData
             for (int i = curve + 2; i < points.Length; i++) after.Add(points[i]);
         }
 
-        private static bool IsPoint(in ZoneRoadPoint from, in ZoneRoadPoint to)
+        private static bool IsZeroLengthCurve(in ZoneRoadPoint from, in ZoneRoadPoint to)
         {
             const float tolerance = 1e-3f;
             return math.distance(from.Position, to.Position) < tolerance && math.length(from.HandleOut) < tolerance && math.length(to.HandleIn) < tolerance;
         }
 
         /* Shortens one end by the given length along the road. False if hardly anything would be left. */
-        private static bool Trim(NativeList<ZoneRoadPoint> points, float length, bool atStart)
+        internal static bool ShortenEnd(NativeList<ZoneRoadPoint> points, float length, bool atStart)
         {
             const int steps = 32;
             float total = 0f;
@@ -884,11 +1042,11 @@ namespace Runtime.ZoneGraphData
                     float3 previous = points[i].Position;
                     for (int k = 1; k <= steps; k++)
                     {
-                        float3 position = Evaluate(points[i], points[i + 1], (float)k / steps);
+                        float3 position = EvaluateCurve(points[i], points[i + 1], (float)k / steps);
                         float step = math.distance(previous, position);
                         if (pass == 1 && passed + step >= target)
                         {
-                            Cut(points, i, (k - 1 + (step > 0f ? (target - passed) / step : 0f)) / steps, out var before, out var after);
+                            CutCurve(points, i, (k - 1 + (step > 0f ? (target - passed) / step : 0f)) / steps, out var before, out var after);
                             points.Clear();
                             points.AddRange((atStart ? after : before).AsArray());
                             return true;
@@ -902,7 +1060,7 @@ namespace Runtime.ZoneGraphData
             return false;
         }
 
-        private static float3 Evaluate(in ZoneRoadPoint from, in ZoneRoadPoint to, float t)
+        internal static float3 EvaluateCurve(in ZoneRoadPoint from, in ZoneRoadPoint to, float t)
         {
             if (math.lengthsq(from.HandleOut) < ZoneShapeUtilities.SamePlaceSq && math.lengthsq(to.HandleIn) < ZoneShapeUtilities.SamePlaceSq)
             {
@@ -943,13 +1101,13 @@ namespace Runtime.ZoneGraphData
             }
         }
 
-        private static void Forget(EntityManager entities, in ZoneRoad road, ushort first, ushort last)
+        private static void ForgetLaneStatesOfRoad(EntityManager entities, in ZoneRoad road, ushort first, ushort last)
         {
             for (int i = 0; i < road.Profile.Value.LaneDescriptions.Length; i++) SetLaneState(entities, GetLaneKey(road, first, last, i), default);
         }
 
         /* Junction entries follow the end of a road that now belongs to another one. */
-        private static void Retarget(EntityManager entities, ZoneRoadEnd from, ZoneRoadEnd to)
+        private static void ReassignJunctionEntry(EntityManager entities, ZoneRoadEnd from, ZoneRoadEnd to)
         {
             ulong fromId = entities.GetComponentData<ZoneRoad>(from.Road).Id, toId = entities.GetComponentData<ZoneRoad>(to.Road).Id;
             using var none = new NativeList<FreeEnd>(Allocator.TempJob);

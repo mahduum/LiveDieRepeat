@@ -821,7 +821,7 @@ namespace ZoneGraphTests
             ZoneGraphRoads.Destroy(Entities, scene);
             _game.Build();
             Assert.AreEqual(0, Graph.Zones.Length);
-            Assert.AreEqual(Entity.Null, ZoneGraphRoads.Resolve(Entities, scene));
+            Assert.AreEqual(Entity.Null, ZoneGraphRoads.GetCurrentRoad(Entities, scene));
             Assert.Throws<ArgumentException>(() => ZoneGraphRoads.SetProfile(Entities, ref scene, _game.Profiles.GetProfile(Street)));
         }
 

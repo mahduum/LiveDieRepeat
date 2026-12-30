@@ -11,6 +11,7 @@
         "Unity.Entities.Hybrid",
         "Unity.Splines",
         "ZoneGraph.Runtime",
+        "ZoneGraph.PlayerTools",
         "ZoneGraph.Authoring",
         "ZoneGraph.Editor",
         "ZoneGraph.TestSupport",

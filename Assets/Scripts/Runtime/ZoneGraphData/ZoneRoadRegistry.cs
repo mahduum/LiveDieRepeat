@@ -14,6 +14,8 @@ namespace Runtime.ZoneGraphData
         public NativeHashSet<ulong> Replaced;
         /* Copies, so that roads do not depend on the blobs of a scene. Kept until the world ends. */
         public NativeList<BlobAssetReference<LaneProfileBlobAsset>> Profiles;
+        /* For each of Profiles: the game changed its lanes, so after loading it must not become the current version of the profile with the same id. */
+        internal NativeList<bool> HasOwnLanes;
         /* Ids added to Replaced since the last build. */
         internal NativeList<ulong> NewlyReplaced;
         /* Counts changes of Replaced, and those after which it may contain fewer ids. */
@@ -24,6 +26,7 @@ namespace Runtime.ZoneGraphData
             LastId = 0;
             Replaced = new NativeHashSet<ulong>(16, allocator);
             Profiles = new NativeList<BlobAssetReference<LaneProfileBlobAsset>>(allocator);
+            HasOwnLanes = new NativeList<bool>(allocator);
             NewlyReplaced = new NativeList<ulong>(allocator);
             Version = Resets = 0;
         }
@@ -46,24 +49,29 @@ namespace Runtime.ZoneGraphData
         {
             foreach (var profile in Profiles) profile.Dispose();
             Profiles.Dispose();
+            HasOwnLanes.Dispose();
             Replaced.Dispose();
             NewlyReplaced.Dispose();
         }
 
         /* The registry's own copy of a profile. */
-        internal BlobAssetReference<LaneProfileBlobAsset> Own(BlobAssetReference<LaneProfileBlobAsset> profile)
+        internal BlobAssetReference<LaneProfileBlobAsset> GetOwnedProfile(BlobAssetReference<LaneProfileBlobAsset> profile, bool hasOwnLanes = false)
         {
             ref var source = ref profile.Value;
-            foreach (var known in Profiles)
+            for (int i = 0; i < Profiles.Length; i++)
             {
-                if (known == profile || IsSame(ref known.Value, ref source)) return known;
+                var known = Profiles[i];
+                if (known != profile && !IsSame(ref known.Value, ref source)) continue;
+                HasOwnLanes[i] |= hasOwnLanes;
+                return known;
             }
             var copy = LaneProfileBlobAsset.Create(source.LaneDescriptions.ToArray(), source.Id);
             Profiles.Add(copy);
+            HasOwnLanes.Add(hasOwnLanes);
             return copy;
         }
 
-        private static bool IsSame(ref LaneProfileBlobAsset a, ref LaneProfileBlobAsset b)
+        internal static bool IsSame(ref LaneProfileBlobAsset a, ref LaneProfileBlobAsset b)
         {
             if (a.Id != b.Id || a.LaneDescriptions.Length != b.LaneDescriptions.Length) return false;
             for (int i = 0; i < a.LaneDescriptions.Length; i++)

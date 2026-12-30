@@ -15,7 +15,7 @@ namespace Runtime.ZoneGraphData
     {
         private const uint Magic = 0x5A475244; // "DRGZ"
         /* 2: timers of roads. */
-        private const int Version = 2;
+        private const int Version = 3;
         private const ulong BakedBit = 1ul << 63;
 
         private struct Road
@@ -33,7 +33,7 @@ namespace Runtime.ZoneGraphData
         {
             public ulong LastId;
             public ulong[] Replaced;
-            public (ulong id, ZoneLaneDesc[] lanes)[] Profiles;
+            public (ulong id, ZoneLaneDesc[] lanes, bool hasOwnLanes)[] Profiles;
             public Road[] Roads;
             public LaneKey[] ClosedLanes;
         }
@@ -54,7 +54,7 @@ namespace Runtime.ZoneGraphData
 
         /* Replaces all roads made in the game by the saved ones and builds the graph at once: call it behind a loading screen, after the scenes with baked
            roads are loaded. Then place the agents (ZoneGraphAgents.Place). `profiles` are the lane profiles of the game: a road gets the
-           current version of its profile, or the saved one if the game does not have it any more. Throws InvalidDataException for a damaged file
+           current version of its profile, or the saved one if the game does not have it any more or the player added lanes. Throws InvalidDataException for a damaged file
            before anything is changed. */
         public static void Read(World world, BinaryReader reader, IEnumerable<ZoneLaneProfile> profiles = null)
         {
@@ -74,9 +74,9 @@ namespace Runtime.ZoneGraphData
             ref var registry = ref ZoneGraphRoads.GetRegistry(entities);
             for (int i = 0; i < blobs.Length; i++)
             {
-                var (id, lanes) = content.Profiles[i];
-                var blob = current.TryGetValue(id, out var profile) ? profile.CreateBlob() : LaneProfileBlobAsset.Create(lanes, id);
-                blobs[i] = registry.Own(blob);
+                var (id, lanes, hasOwnLanes) = content.Profiles[i];
+                var blob = !hasOwnLanes && current.TryGetValue(id, out var profile) ? profile.CreateBlob() : LaneProfileBlobAsset.Create(lanes, id);
+                blobs[i] = registry.GetOwnedProfile(blob, hasOwnLanes);
                 blob.Dispose();
             }
 
@@ -123,9 +123,11 @@ namespace Runtime.ZoneGraphData
             foreach (ulong id in replaced) writer.Write(id);
 
             writer.Write(registry.Profiles.Length);
-            foreach (var profile in registry.Profiles)
+            for (int p = 0; p < registry.Profiles.Length; p++)
             {
+                var profile = registry.Profiles[p];
                 writer.Write(profile.Value.Id);
+                writer.Write(registry.HasOwnLanes[p]);
                 ref var lanes = ref profile.Value.LaneDescriptions;
                 writer.Write(lanes.Length);
                 for (int i = 0; i < lanes.Length; i++)
@@ -247,17 +249,18 @@ namespace Runtime.ZoneGraphData
             for (int i = 0; i < content.Replaced.Length; i++) content.Replaced[i] = reader.ReadUInt64();
             var replaced = new HashSet<ulong>(content.Replaced);
 
-            content.Profiles = new (ulong, ZoneLaneDesc[])[Count(reader, 12)];
+            content.Profiles = new (ulong, ZoneLaneDesc[], bool)[Count(reader, version >= 3 ? 13 : 12)];
             for (int i = 0; i < content.Profiles.Length; i++)
             {
                 ulong id = reader.ReadUInt64();
+                bool hasOwnLanes = version >= 3 && reader.ReadBoolean();
                 var lanes = new ZoneLaneDesc[Count(reader, 11)];
                 for (int k = 0; k < lanes.Length; k++)
                 {
                     lanes[k] = new ZoneLaneDesc { _width = reader.ReadSingle(), _direction = (ZoneLaneDirection)reader.ReadByte(), _tags = new ZoneGraphTagMask(reader.ReadUInt32()), _id = reader.ReadUInt16() };
                     Check(lanes[k]._width >= 0f && math.isfinite(lanes[k]._width) && lanes[k]._direction <= ZoneLaneDirection.Backward, "lane");
                 }
-                content.Profiles[i] = (id, lanes);
+                content.Profiles[i] = (id, lanes, hasOwnLanes);
             }
 
             content.Roads = new Road[Count(reader, 18)];
