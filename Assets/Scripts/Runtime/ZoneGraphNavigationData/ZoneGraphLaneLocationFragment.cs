@@ -103,8 +103,7 @@ namespace Runtime.ZoneGraphNavigationData
 
         public float LaneLength;
         public Int16Real LaneWidth;
-        /* Total width of adjacent lanes to the left / right (free space the agent could use for avoidance).
-           Not updated when only the neighbours change: whoever starts to use this must reset the cache in ZoneGraphPublishSystem. */
+        /* Width of the lanes of the same kind to the left / right, see ZoneGraphQuery.GetFreeSpace. Part of the lane's hash, so agents notice changes. */
         public Int16Real LaneLeftSpace;
         public Int16Real LaneRightSpace;
         /* Incremented every time the cache is rebuilt, lets users detect that their indices into the cache are stale. */
@@ -208,27 +207,9 @@ namespace Runtime.ZoneGraphNavigationData
                 }
             }
     
-            // Calculate extra space around the lane on adjacent lanes.
-            NativeList<ZoneGraphLinkedLane> linkedLanes = new NativeList<ZoneGraphLinkedLane>(0, Allocator.Temp); // Temporary, replace with actual query.
-            ZoneGraphQuery.GetLinkedLanes(ref zoneGraphStorage, currentLaneHandle.Index, ZoneLaneLinkType.Adjacent, ZoneLaneLinkFlags.Left | ZoneLaneLinkFlags.Right, ZoneLaneLinkFlags.None, linkedLanes);
-    
-            float adjacentLeftWidth = 0.0f;
-            float adjacentRightWidth = 0.0f;
-            foreach (var linkedLane in linkedLanes)
-            {
-                if (linkedLane.HasFlags(ZoneLaneLinkFlags.Left))
-                {
-                    var adjacentLane = zoneGraphStorage.Lanes[linkedLane.DestinationLaneHandle.Index];
-                    adjacentLeftWidth += adjacentLane.Width;
-                }
-                else if (linkedLane.HasFlags(ZoneLaneLinkFlags.Right))
-                {
-                    var adjacentLane = zoneGraphStorage.Lanes[linkedLane.DestinationLaneHandle.Index];
-                    adjacentRightWidth += adjacentLane.Width;
-                }
-            }
-            LaneLeftSpace = new Int16Real(adjacentLeftWidth);
-            LaneRightSpace = new Int16Real(adjacentRightWidth);
+            float2 space = ZoneGraphQuery.GetFreeSpace(ref zoneGraphStorage, currentLaneHandle.Index);
+            LaneLeftSpace = new Int16Real(space.x);
+            LaneRightSpace = new Int16Real(space.y);
         }
     
         public int FindSegmentIndexAtDistance(float distanceAlongPath)
@@ -304,6 +285,16 @@ namespace Runtime.ZoneGraphNavigationData
             return InterpolatePointOnSegment(segmentIndex, distanceAlongPath);
         }
     
+        /* To the left of the lane on the ground plane. */
+        public float3 GetLeft(float distanceAlongPath)
+        {
+            GetPointAndTangentAtDistance(distanceAlongPath, out _, out var tangent);
+            return math.normalizesafe(math.cross(tangent, math.up()));
+        }
+
+        /* How far the position lies left of the centre line, negative = right. */
+        public float GetOffset(float distanceAlongPath, float3 position) => math.dot(position - GetPointAtDistance(distanceAlongPath), GetLeft(distanceAlongPath));
+
         public bool IsDistanceAtLaneExtrema(float distance)
         {
             const float epsilon = 0.1f;
@@ -346,6 +337,7 @@ namespace Runtime.ZoneGraphNavigationData
         /* What the agent should do when it reaches the end of the path (copied from the request). */
         public MovementAction EndOfPathIntent;
         public byte bMoveReverse;
+        /* Ends before the lane does: the agent stays on its lane and plans again. */
         public byte bPartialResult;
         public byte bDone;
     
@@ -364,13 +356,12 @@ namespace Runtime.ZoneGraphNavigationData
             bDone = 0;
         }
 
-        /* Builds a path along the cached lane from currentDistanceAlongLane to request.TargetDistance (simplified port of
-           FMassZoneGraphShortPathFragment::RequestPath). Points: request.StartPosition (where the agent really is), the
-           cached lane points strictly between start and target, and the target. An agent beside its lane gets one more point
-           further along, where it joins the lane. When the points do not fit into MaxPoints the path is cut at the last point that fits
-           and marked partial: NextLaneHandle is then NOT carried over, so when the agent reaches the end it re-plans on the
-           same lane instead of switching lanes.
-           Not ported yet: agentRadius based offsets and anticipation/end-of-path offsets. */
+        /* Builds a path along the cached lane from currentDistanceAlongLane to request.TargetDistance (port of FMassZoneGraphShortPathFragment::RequestPath).
+           Points: request.StartPosition (where the agent really is), the cached lane points strictly between start and target, and the target. With
+           request.IsBesideCentre the path keeps its distance from the centre line, as far as the lane and the free space beside it are wide enough for the agent, and may drift
+           by at most 1:10. An agent outside of that (or, without it, beside the centre line) gets one more point further along, where it is back.
+           When the points do not fit into MaxPoints the path is cut at the last point that fits and marked partial: its end is not the end of
+           the lane, so the agent plans again there. The next lane that was chosen stays in NextLaneHandle. */
         public bool RequestPath(in ZoneGraphCachedLaneFragment cachedLane, in ZoneGraphShortPathRequest request, float currentDistanceAlongLane, float agentRadius,
             float connectionTolerance = JoinTolerance)
         {
@@ -382,17 +373,32 @@ namespace Runtime.ZoneGraphNavigationData
 
             const float pointEpsilon = 0.01f;
             const float offLaneTolerance = 0.05f;
+            const float maxDriftSlope = 0.1f;
             bool moveReverse = request.ShouldMoveReverse != 0;
             float startDistance = math.clamp(currentDistanceAlongLane, 0.0f, cachedLane.LaneLength);
             float targetDistance = math.clamp(request.TargetDistance, 0.0f, cachedLane.LaneLength);
             // never move against the requested direction
             targetDistance = moveReverse ? math.min(targetDistance, startDistance) : math.max(targetDistance, startDistance);
 
+            float startOffset = 0.0f, endOffset = 0.0f;
+            float3 startOnLane = cachedLane.GetPointAtDistance(startDistance);
+            if (request.IsBesideCentre)
+            {
+                float halfWidth = math.max(0.0f, cachedLane.LaneWidth.Get() * 0.5f - agentRadius);
+                float left = halfWidth + cachedLane.LaneLeftSpace.Get(), right = halfWidth + cachedLane.LaneRightSpace.Get();
+                startOffset = math.clamp(cachedLane.GetOffset(startDistance, request.StartPosition), -right, left);
+                startOnLane += cachedLane.GetLeft(startDistance) * startOffset;
+                float maxDrift = maxDriftSlope * math.abs(targetDistance - startDistance);
+                endOffset = request.IsEndOfPathPositionSet != 0
+                    ? math.clamp(cachedLane.GetOffset(targetDistance, request.EndOfPathPosition), -right, left)
+                    : math.clamp(startOffset + math.clamp(request.EndOfPathOffset, -maxDrift, maxDrift), -right, left);
+            }
+
             // Collect path distances in travel order. +3 for start, joining point and target.
             var distances = new FixedList64Bytes<float>();
             distances.Add(startDistance);
 
-            float deviation = math.distance(request.StartPosition, cachedLane.GetPointAtDistance(startDistance));
+            float deviation = math.distance(request.StartPosition, startOnLane);
             float joinDistance = startDistance + (moveReverse ? -2.0f : 2.0f) * deviation; // approaches at about 27 degrees
             bool needsJoinPoint = deviation > offLaneTolerance;
 
@@ -446,6 +452,11 @@ namespace Runtime.ZoneGraphNavigationData
                     position = request.EndOfPathPosition;
                     isOffLane = true;
                 }
+                else if (request.IsBesideCentre)
+                {
+                    float range = targetDistance - startDistance;
+                    position += cachedLane.GetLeft(distanceAlongLane) * math.lerp(startOffset, endOffset, math.abs(range) > 1e-4f ? (distanceAlongLane - startDistance) / range : 1.0f);
+                }
                 travelled += math.distance(previousPosition, position);
                 previousPosition = position;
 
@@ -460,10 +471,10 @@ namespace Runtime.ZoneGraphNavigationData
                 });
             }
 
-            if (deviation > connectionTolerance)
+            if (deviation > connectionTolerance || (pointCount == 2 && request.IsEndOfPathPositionSet != 0))
             {
-                // Face the joining point instead of sliding sideways towards the lane. Not for the small gaps that linked
-                // lanes may have: the agent would twitch at every such joint.
+                // Face the next point instead of sliding sideways towards it. Not for the small gaps that linked lanes may have:
+                // the agent would twitch at every such joint.
                 var first = Points[0];
                 first.Tangent = Snorm8Vector2D.FromXZ(math.normalizesafe(Points[1].Position - first.Position, first.Tangent.ToXZ()));
                 Points[0] = first;
@@ -474,8 +485,8 @@ namespace Runtime.ZoneGraphNavigationData
             NumPoints = (byte)pointCount;
             bMoveReverse = (byte)(moveReverse ? 1 : 0);
             bPartialResult = (byte)(isPartial ? 1 : 0);
-            NextLaneHandle = isPartial ? ZoneGraphLaneHandle.Default : request.NextLaneHandle;
-            NextExitLinkType = isPartial ? ZoneLaneLinkType.None : request.NextExitLinkType;
+            NextLaneHandle = request.NextLaneHandle;
+            NextExitLinkType = request.NextExitLinkType;
             // a partial path must keep moving, the real intent applies only to the final section
             EndOfPathIntent = isPartial ? MovementAction.Move : request.EndOfPathIntent;
             return true;

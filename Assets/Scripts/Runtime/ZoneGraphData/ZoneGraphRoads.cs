@@ -146,11 +146,7 @@ namespace Runtime.ZoneGraphData
             if (entities.HasComponent<ZoneRuntimeRoad>(road)) entities.DestroyEntity(road);
             else Replace(entities, id);
 
-            using var closed = GetClosedLanes(entities).ToNativeArray(Allocator.Temp);
-            foreach (var key in closed)
-            {
-                if (key.Road == id) SetLaneClosed(entities, key, false);
-            }
+            foreach (var key in GetChangedLanes(entities, id)) SetLaneState(entities, key, default);
         }
 
         /* Moves the road. Its ends keep their identity, and with them the lanes. */
@@ -198,7 +194,7 @@ namespace Runtime.ZoneGraphData
                     after.Add(before[i]);
                 }
                 if (!Trim(after, setback, true) || !Trim(after, setback, false)) return false;
-                var wasClosed = GetClosedLanes(entities, data, first, last);
+                var states = GetLaneStates(entities, data, first, last);
                 Forget(entities, data, first, last);
                 road = TakeOver(entities, road);
                 data.IsClosed = false;
@@ -207,23 +203,24 @@ namespace Runtime.ZoneGraphData
                 Number(after.AsArray(), first, last);
                 entities.SetComponentData(road, data);
                 Write(entities, road, after);
-                Close(entities, data, first, last, wasClosed);
+                SetLaneStates(entities, data, first, last, states);
                 return true;
             }
 
             if (!Trim(before, setback, false) || !Trim(after, setback, true)) return false;
-            var closedLanes = GetClosedLanes(entities, data, first, last);
+            var laneStates = GetLaneStates(entities, data, first, last);
             road = TakeOver(entities, road);
             Number(before.AsArray(), first, last); // the same lanes as before, only shorter
             Write(entities, road, before);
             second = Create(entities, data.Profile, after.AsArray(), false, data.Tags);
-            Close(entities, entities.GetComponentData<ZoneRoad>(second), 0, 1, closedLanes);
+            CopyTimers(entities, road, second);
+            SetLaneStates(entities, entities.GetComponentData<ZoneRoad>(second), 0, 1, laneStates);
             Retarget(entities, new ZoneRoadEnd { Road = road }, new ZoneRoadEnd { Road = second });
             return true;
         }
 
         /* Joins two roads whose ends meet; `road` stays and `other` is destroyed. If the ends meet on both sides, or a road is joined with itself, the
-           result is a ring. False when they do not meet or differ in lanes, tags or closed lanes. */
+           result is a ring. Its timers are those of `road`, or those of `other` if `road` has none. False when they do not meet or differ in lanes, tags or closed lanes. */
         public static bool Merge(EntityManager entities, ref Entity road, Entity other)
         {
             BindJunctions(entities, ref road);
@@ -237,7 +234,7 @@ namespace Runtime.ZoneGraphData
             added.AddRange(entities.GetBuffer<ZoneRoadPoint>(other, true).AsNativeArray());
             if (points.Length < 2 || added.Length < 2) return false;
             ushort first = points[0].Id, last = points[points.Length - 1].Id;
-            var closedLanes = GetClosedLanes(entities, a, first, last);
+            var laneStates = GetLaneStates(entities, a, first, last);
 
             bool isAppended = true, isReversed = false;
             if (road != other)
@@ -249,10 +246,12 @@ namespace Runtime.ZoneGraphData
                 else return false;
                 if (!HaveSameLanes(ref a.Profile.Value, ref b.Profile.Value, isReversed)) return false;
 
-                var otherClosed = GetClosedLanes(entities, b, added[0].Id, added[added.Length - 1].Id);
-                for (int i = 0; i < closedLanes.Length; i++)
+                var otherStates = GetLaneStates(entities, b, added[0].Id, added[added.Length - 1].Id);
+                for (int i = 0; i < laneStates.Length; i++)
                 {
-                    if (closedLanes[i] != otherClosed[isReversed ? closedLanes.Length - 1 - i : i]) return false;
+                    // where agents have to stop is not compared: that changes all the time
+                    var otherState = otherStates[isReversed ? laneStates.Length - 1 - i : i];
+                    if (laneStates[i].IsClosed != otherState.IsClosed || laneStates[i].Tags != otherState.Tags) return false;
                 }
 
                 if (isReversed) Reverse(added.AsArray());
@@ -277,8 +276,9 @@ namespace Runtime.ZoneGraphData
             a.IsClosed = isRing;
             entities.SetComponentData(road, a);
             Write(entities, road, points);
-            if (isRing) Close(entities, a, first, last, closedLanes);
+            if (isRing) SetLaneStates(entities, a, first, last, laneStates);
             if (road == other || b.Id == a.Id) return true;
+            if (!entities.HasBuffer<ZoneLaneTimer>(road) || entities.GetBuffer<ZoneLaneTimer>(road, true).Length == 0) CopyTimers(entities, other, road);
             // the far end of the other road is now ours
             Retarget(entities, new ZoneRoadEnd { Road = other, AtStart = isAppended == isReversed }, new ZoneRoadEnd { Road = road, AtStart = !isAppended });
             Destroy(entities, other);
@@ -353,7 +353,7 @@ namespace Runtime.ZoneGraphData
             buffer.Clear();
             buffer.AddRange(entries.AsArray());
             entities.SetComponentData(junction, new ZoneRuntimeRoad { NextEntryId = nextId });
-            UpdateClosedLanes(entities, entities.GetComponentData<ZoneRoad>(junction).Id, old, entries);
+            UpdateLaneStates(entities, entities.GetComponentData<ZoneRoad>(junction).Id, old, entries);
         }
 
         private static void CheckEnds(EntityManager entities, NativeArray<ZoneRoadEnd> ends)
@@ -367,23 +367,22 @@ namespace Runtime.ZoneGraphData
             }
         }
 
-        /* Closed lanes through a junction, after its entries changed: those of removed roads are forgotten, and when a road end now belongs to a road
+        /* States of the lanes through a junction, after its entries changed: those of removed roads are forgotten, and when a road end now belongs to a road
            with other lane ids, as after a merge, its lanes are found by their place. */
-        private static void UpdateClosedLanes(EntityManager entities, ulong junction, in NativeList<ZoneJunctionEntry> old, in NativeList<ZoneJunctionEntry> entries)
+        private static void UpdateLaneStates(EntityManager entities, ulong junction, in NativeList<ZoneJunctionEntry> old, in NativeList<ZoneJunctionEntry> entries)
         {
-            using var closed = GetClosedLanes(entities).ToNativeArray(Allocator.Temp);
-            var updated = new NativeList<LaneKey>(Allocator.Temp);
-            foreach (var key in closed)
+            var updated = new System.Collections.Generic.List<(LaneKey key, ZoneLaneState state)>();
+            foreach (var key in GetChangedLanes(entities, junction))
             {
-                if (key.Road != junction) continue;
-                SetLaneClosed(entities, key, false);
+                var state = GetLaneState(entities, key);
+                SetLaneState(entities, key, default);
                 int oldStart = Find(old, key.StartEntry), oldEnd = Find(old, key.EndEntry), start = Find(entries, key.StartEntry), end = Find(entries, key.EndEntry);
                 if (oldStart < 0 || oldEnd < 0 || start < 0 || end < 0) continue;
                 var newKey = key;
                 newKey.Ordinal = Translate(old[oldStart], entries[start], key.Ordinal >> 16) << 16 | Translate(old[oldEnd], entries[end], key.Ordinal & 0xffff);
-                updated.Add(newKey);
+                updated.Add((newKey, state));
             }
-            foreach (var key in updated) SetLaneClosed(entities, key, true);
+            foreach (var (key, state) in updated) SetLaneState(entities, key, state);
         }
 
         private static int Find(in NativeList<ZoneJunctionEntry> entries, ushort id)
@@ -430,21 +429,105 @@ namespace Runtime.ZoneGraphData
             return math.max(0f, corner + radius / math.tan(a * 0.5f));
         }
 
-        /* Closed lanes get no new agents; those already on them drive on. */
+        /* Closed lanes get no new agents; those already on them drive on. Saved with the roads. */
         public static void SetLaneClosed(EntityManager entities, in LaneKey lane, bool isClosed)
         {
-            entities.CompleteDependencyBeforeRW<ZoneClosedLanes>();
-            using var query = new EntityQueryBuilder(Allocator.Temp).WithAllRW<ZoneClosedLanes>().WithOptions(EntityQueryOptions.IncludeSystems).Build(entities);
-            ref var closed = ref query.GetSingletonRW<ZoneClosedLanes>().ValueRW;
-            if (isClosed ? closed.Keys.Add(lane) : closed.Keys.Remove(lane)) closed.Version++;
+            ref var states = ref GetLaneStates(entities);
+            if (isClosed ? states.Closed.Add(lane) : states.Closed.Remove(lane)) states.Version++;
+        }
+
+        /* Agents that want to enter the lane wait before it, like at a red light. Not saved, and not kept when the road is
+           merged into another one. For lights use SetTimers. */
+        public static void SetLaneStopped(EntityManager entities, in LaneKey lane, bool isStopped)
+        {
+            ref var states = ref GetLaneStates(entities);
+            if (isStopped) states.Stopped.Add(lane); else states.Stopped.Remove(lane);
+        }
+
+        /* Lights that stop and open the lanes of a road or junction. Replaces those it had, none = no lights. Saved with the roads. */
+        public static void SetTimers(EntityManager entities, ref Entity road, NativeArray<ZoneLaneTimer> timers)
+        {
+            if (timers.Length > ZoneLaneTimer.MaxPerRoad) throw new ArgumentException($"At most {ZoneLaneTimer.MaxPerRoad} timers.");
+            foreach (var timer in timers)
+            {
+                if (!(timer.OpenSeconds >= 0f && timer.StoppedSeconds >= 0f) || !math.all(math.isfinite(new float3(timer.OpenSeconds, timer.StoppedSeconds, timer.Offset))))
+                    throw new ArgumentException("The time of a timer is not valid.");
+            }
+            using var copy = new NativeArray<ZoneLaneTimer>(timers, Allocator.Temp); // may come from a buffer that moves now
+            Require(entities, ref road);
+            road = TakeOver(entities, road);
+            var buffer = entities.HasBuffer<ZoneLaneTimer>(road) ? entities.GetBuffer<ZoneLaneTimer>(road) : entities.AddBuffer<ZoneLaneTimer>(road);
+            buffer.Clear();
+            buffer.AddRange(copy);
+        }
+
+        private static void CopyTimers(EntityManager entities, Entity from, Entity to)
+        {
+            if (!entities.HasBuffer<ZoneLaneTimer>(from)) return;
+            using var timers = entities.GetBuffer<ZoneLaneTimer>(from, true).ToNativeArray(Allocator.Temp);
+            var buffer = entities.HasBuffer<ZoneLaneTimer>(to) ? entities.GetBuffer<ZoneLaneTimer>(to) : entities.AddBuffer<ZoneLaneTimer>(to);
+            buffer.Clear();
+            buffer.AddRange(timers);
+        }
+
+        /* Tags that count for the lane filters of agents besides those of the lane itself. Replaces those given before; none = as in the graph.
+           Agents already on the lane drive on. Not saved. */
+        public static void SetLaneTags(EntityManager entities, in LaneKey lane, ZoneGraphTagMask extraTags)
+        {
+            ref var states = ref GetLaneStates(entities);
+            states.Tags.TryGetValue(lane, out var before);
+            if (before == extraTags) return;
+            if (extraTags.Mask == 0) states.Tags.Remove(lane); else states.Tags[lane] = extraTags;
+            states.Version++;
         }
 
         /* Valid until the next change. */
-        public static NativeHashSet<LaneKey>.ReadOnly GetClosedLanes(EntityManager entities)
+        public static NativeHashSet<LaneKey>.ReadOnly GetClosedLanes(EntityManager entities) => GetLaneStates(entities).Closed.AsReadOnly();
+        public static bool IsLaneStopped(EntityManager entities, in LaneKey lane) => GetLaneStates(entities).Stopped.Contains(lane);
+        public static ZoneGraphTagMask GetLaneTags(EntityManager entities, in LaneKey lane) => GetLaneStates(entities).Tags.TryGetValue(lane, out var tags) ? tags : default;
+
+        private static ref ZoneLaneStates GetLaneStates(EntityManager entities)
         {
-            entities.CompleteDependencyBeforeRO<ZoneClosedLanes>();
-            using var query = new EntityQueryBuilder(Allocator.Temp).WithAll<ZoneClosedLanes>().WithOptions(EntityQueryOptions.IncludeSystems).Build(entities);
-            return query.GetSingleton<ZoneClosedLanes>().Keys.AsReadOnly();
+            entities.CompleteDependencyBeforeRW<ZoneLaneStates>();
+            using var query = new EntityQueryBuilder(Allocator.Temp).WithAllRW<ZoneLaneStates>().WithOptions(EntityQueryOptions.IncludeSystems).Build(entities);
+            return ref query.GetSingletonRW<ZoneLaneStates>().ValueRW;
+        }
+
+        private static ZoneLaneState GetLaneState(EntityManager entities, in LaneKey lane)
+        {
+            ref var states = ref GetLaneStates(entities);
+            states.Tags.TryGetValue(lane, out var tags);
+            return new ZoneLaneState { IsClosed = states.Closed.Contains(lane), IsStopped = states.Stopped.Contains(lane), Tags = tags };
+        }
+
+        private static void SetLaneState(EntityManager entities, in LaneKey lane, in ZoneLaneState state)
+        {
+            SetLaneClosed(entities, lane, state.IsClosed);
+            SetLaneStopped(entities, lane, state.IsStopped);
+            SetLaneTags(entities, lane, state.Tags);
+        }
+
+        /* Lanes of the road that have a state. */
+        private static LaneKey[] GetChangedLanes(EntityManager entities, ulong road)
+        {
+            ref var states = ref GetLaneStates(entities);
+            var result = new System.Collections.Generic.HashSet<LaneKey>();
+            foreach (var key in states.Closed) if (key.Road == road) result.Add(key);
+            foreach (var key in states.Stopped) if (key.Road == road) result.Add(key);
+            foreach (var pair in states.Tags) if (pair.Key.Road == road) result.Add(pair.Key);
+            var keys = new LaneKey[result.Count];
+            result.CopyTo(keys);
+            return keys;
+        }
+
+        internal static void ForgetLaneStates(EntityManager entities)
+        {
+            ref var states = ref GetLaneStates(entities);
+            states.Closed.Clear();
+            states.Stopped.Clear();
+            states.Tags.Clear();
+            states.Resets++;
+            states.Version++;
         }
 
         /* The lanes that `drawn` would have, snapped to the roads around it. For the preview while the player drags; nothing is published, and a road
@@ -555,6 +638,7 @@ namespace Runtime.ZoneGraphData
                 entities.GetBuffer<ZoneRoadPoint>(copy).AddRange(points);
             }
             else copy = Create(entities, data, points);
+            CopyTimers(entities, road, copy);
             Replace(entities, data.Id);
             return copy;
         }
@@ -844,25 +928,24 @@ namespace Runtime.ZoneGraphData
         }
 
         /* By place in the profile. */
-        private static bool[] GetClosedLanes(EntityManager entities, in ZoneRoad road, ushort first, ushort last)
+        private static ZoneLaneState[] GetLaneStates(EntityManager entities, in ZoneRoad road, ushort first, ushort last)
         {
-            var closed = GetClosedLanes(entities);
-            var result = new bool[road.Profile.Value.LaneDescriptions.Length];
-            for (int i = 0; i < result.Length; i++) result[i] = closed.Contains(GetLaneKey(road, first, last, i));
+            var result = new ZoneLaneState[road.Profile.Value.LaneDescriptions.Length];
+            for (int i = 0; i < result.Length; i++) result[i] = GetLaneState(entities, GetLaneKey(road, first, last, i));
             return result;
         }
 
-        private static void Close(EntityManager entities, in ZoneRoad road, ushort first, ushort last, bool[] lanes)
+        private static void SetLaneStates(EntityManager entities, in ZoneRoad road, ushort first, ushort last, ZoneLaneState[] states)
         {
-            for (int i = 0; i < lanes.Length; i++)
+            for (int i = 0; i < states.Length; i++)
             {
-                if (lanes[i]) SetLaneClosed(entities, GetLaneKey(road, first, last, i), true);
+                if (!states[i].IsDefault) SetLaneState(entities, GetLaneKey(road, first, last, i), states[i]);
             }
         }
 
         private static void Forget(EntityManager entities, in ZoneRoad road, ushort first, ushort last)
         {
-            for (int i = 0; i < road.Profile.Value.LaneDescriptions.Length; i++) SetLaneClosed(entities, GetLaneKey(road, first, last, i), false);
+            for (int i = 0; i < road.Profile.Value.LaneDescriptions.Length; i++) SetLaneState(entities, GetLaneKey(road, first, last, i), default);
         }
 
         /* Junction entries follow the end of a road that now belongs to another one. */

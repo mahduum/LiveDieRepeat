@@ -19,7 +19,11 @@ namespace Runtime
         [Tooltip("Added to the tags of every lane. Used by agent filters, not for connecting lanes.")]
         [SerializeField] private ZoneGraphTagMask _roadTags;
 
+        [Tooltip("Lights: agents wait before the lanes that a timer applies to while it is not open. A lane with several timers is open when all of them are.")]
+        [SerializeField] private ZoneLaneTimer[] _laneTimers = System.Array.Empty<ZoneLaneTimer>();
+
         public ZoneGraphTagMask RoadTags => _roadTags;
+        public ZoneLaneTimer[] LaneTimers => _laneTimers;
 
         public abstract ZoneShapeType ShapeType { get; }
 

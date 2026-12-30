@@ -72,6 +72,7 @@ namespace Authoring
             {
                 var entity = CreateAdditionalEntity(TransformUsageFlags.None);
                 AddComponent(entity, new ZoneRoad { Id = PermanentId.Combine(PermanentId.Of(authoring), 0), Type = ZoneShapeType.Junction, Tags = junction.RoadTags });
+                AddTimers(entity, junction);
                 AddBuffer<ZoneRoadPoint>(entity);
                 var entries = AddBuffer<ZoneJunctionEntry>(entity);
                 foreach (var entry in junction.Entries)
@@ -93,11 +94,20 @@ namespace Authoring
                 }
             }
 
+            private void AddTimers(Entity entity, ZoneShape shape)
+            {
+                if (shape.LaneTimers == null || shape.LaneTimers.Length == 0) return;
+                if (shape.LaneTimers.Length > ZoneLaneTimer.MaxPerRoad) Debug.LogWarning($"{shape.name}: only the first {ZoneLaneTimer.MaxPerRoad} timers are used.", shape);
+                var timers = AddBuffer<ZoneLaneTimer>(entity);
+                foreach (var timer in shape.LaneTimers) timers.Add(timer);
+            }
+
             private void AddRoad(ZoneShape shape, ulong id, bool isClosed, BlobAssetReference<LaneProfileBlobAsset> profile, List<ZoneShapePath> paths)
             {
                 if (!paths.Exists(path => path.Points.Count >= 2)) return;
                 var entity = CreateAdditionalEntity(TransformUsageFlags.None);
                 AddComponent(entity, new ZoneRoad { Id = id, Type = shape.ShapeType, IsClosed = isClosed, Tags = shape.RoadTags, Profile = profile });
+                AddTimers(entity, shape);
                 var buffer = AddBuffer<ZoneRoadPoint>(entity);
                 for (int p = 0; p < paths.Count; p++)
                 {

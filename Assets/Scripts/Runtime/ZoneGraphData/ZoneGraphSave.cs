@@ -9,12 +9,13 @@ using Unity.Mathematics;
 
 namespace Runtime.ZoneGraphData
 {
-    /* Saves what the player did to the roads: roads and junctions made in the game, replaced baked roads and closed lanes. The graph is
+    /* Saves what the player did to the roads: roads and junctions made in the game, replaced baked roads, closed lanes and lights. The graph is
        not saved, it is built from the roads. */
     public static class ZoneGraphSave
     {
         private const uint Magic = 0x5A475244; // "DRGZ"
-        private const int Version = 1;
+        /* 2: timers of roads. */
+        private const int Version = 2;
         private const ulong BakedBit = 1ul << 63;
 
         private struct Road
@@ -25,6 +26,7 @@ namespace Runtime.ZoneGraphData
             public ZoneJunctionEntry[] Entries;
             public int[] EntryProfiles;
             public int NextEntryId;
+            public ZoneLaneTimer[] Timers;
         }
 
         private sealed class Content
@@ -42,7 +44,7 @@ namespace Runtime.ZoneGraphData
             using (var body = new BinaryWriter(stream, System.Text.Encoding.UTF8, true)) WriteBody(entities, body);
             byte[] bytes = stream.ToArray();
             // a file that cannot be read must fail now, not when the player loads it
-            using (var check = new BinaryReader(new MemoryStream(bytes))) ParseBody(check);
+            using (var check = new BinaryReader(new MemoryStream(bytes))) ParseBody(check, Version);
             writer.Write(Magic);
             writer.Write(Version);
             writer.Write(bytes.Length);
@@ -80,8 +82,7 @@ namespace Runtime.ZoneGraphData
 
             using (var query = new EntityQueryBuilder(Allocator.Temp).WithAll<ZoneRuntimeRoad>().Build(entities)) entities.DestroyEntity(query);
 
-            var closed = ZoneGraphRoads.GetClosedLanes(entities).ToNativeArray(Allocator.Temp);
-            foreach (var key in closed) ZoneGraphRoads.SetLaneClosed(entities, key, false);
+            ZoneGraphRoads.ForgetLaneStates(entities);
             foreach (var key in content.ClosedLanes) ZoneGraphRoads.SetLaneClosed(entities, key, true);
 
             registry = ref ZoneGraphRoads.GetRegistry(entities); // entities were destroyed since
@@ -91,19 +92,23 @@ namespace Runtime.ZoneGraphData
             foreach (var road in content.Roads)
             {
                 var data = road.Data;
+                Entity entity;
                 if (road.Profile >= 0) data.Profile = blobs[road.Profile];
                 if (data.Type == ZoneShapeType.Junction)
                 {
                     for (int i = 0; i < road.Entries.Length; i++) road.Entries[i].Profile = blobs[road.EntryProfiles[i]];
                     using var entries = new NativeArray<ZoneJunctionEntry>(road.Entries, Allocator.Temp);
-                    var junction = ZoneGraphRoads.Create(entities, data, entries);
-                    entities.SetComponentData(junction, new ZoneRuntimeRoad { NextEntryId = road.NextEntryId });
+                    entity = ZoneGraphRoads.Create(entities, data, entries);
+                    entities.SetComponentData(entity, new ZoneRuntimeRoad { NextEntryId = road.NextEntryId });
                 }
                 else
                 {
                     using var points = new NativeArray<ZoneRoadPoint>(road.Points, Allocator.Temp);
-                    ZoneGraphRoads.Create(entities, data, points);
+                    entity = ZoneGraphRoads.Create(entities, data, points);
                 }
+                if (road.Timers.Length == 0) continue;
+                using var timers = new NativeArray<ZoneLaneTimer>(road.Timers, Allocator.Temp);
+                entities.AddBuffer<ZoneLaneTimer>(entity).AddRange(timers);
             }
             ZoneGraphBuildSystem.CompleteBuild(world);
         }
@@ -143,6 +148,18 @@ namespace Runtime.ZoneGraphData
                 writer.Write((byte)road.Type);
                 writer.Write(road.IsClosed);
                 writer.Write(road.Tags.Mask);
+                int timerCount = entities.HasBuffer<ZoneLaneTimer>(entity) ? entities.GetBuffer<ZoneLaneTimer>(entity, true).Length : 0;
+                writer.Write(timerCount);
+                for (int i = 0; i < timerCount; i++)
+                {
+                    var timer = entities.GetBuffer<ZoneLaneTimer>(entity, true)[i];
+                    writer.Write(timer.LaneFilter.AnyTags.Mask);
+                    writer.Write(timer.LaneFilter.AllTags.Mask);
+                    writer.Write(timer.LaneFilter.NotTags.Mask);
+                    writer.Write(timer.OpenSeconds);
+                    writer.Write(timer.StoppedSeconds);
+                    writer.Write(timer.Offset);
+                }
                 if (road.Type == ZoneShapeType.Junction)
                 {
                     writer.Write(entities.GetComponentData<ZoneRuntimeRoad>(entity).NextEntryId);
@@ -194,14 +211,14 @@ namespace Runtime.ZoneGraphData
             {
                 Check(reader.ReadUInt32() == Magic, "not a road file");
                 int version = reader.ReadInt32();
-                Check(version == Version, $"unknown version {version}");
+                Check(version >= 1 && version <= Version, $"unknown version {version}");
                 int length = reader.ReadInt32();
                 ulong checksum = reader.ReadUInt64();
                 Check(length >= 0, "negative length");
                 byte[] bytes = ReadBytes(reader, length);
                 Check(Checksum(bytes) == checksum, "wrong checksum");
                 using var body = new BinaryReader(new MemoryStream(bytes));
-                return ParseBody(body);
+                return ParseBody(body, version);
             }
             catch (EndOfStreamException)
             {
@@ -222,7 +239,7 @@ namespace Runtime.ZoneGraphData
             return stream.ToArray();
         }
 
-        private static Content ParseBody(BinaryReader reader)
+        private static Content ParseBody(BinaryReader reader, int version)
         {
             var content = new Content { LastId = reader.ReadUInt64() };
             Check((content.LastId & BakedBit) == 0, "id counter");
@@ -252,6 +269,16 @@ namespace Runtime.ZoneGraphData
                 road.Data.Type = (ZoneShapeType)reader.ReadByte();
                 road.Data.IsClosed = reader.ReadBoolean();
                 road.Data.Tags = new ZoneGraphTagMask(reader.ReadUInt32());
+                road.Timers = new ZoneLaneTimer[version >= 2 ? Count(reader, 24) : 0];
+                for (int k = 0; k < road.Timers.Length; k++)
+                {
+                    road.Timers[k].LaneFilter.AnyTags.Mask = reader.ReadUInt32();
+                    road.Timers[k].LaneFilter.AllTags.Mask = reader.ReadUInt32();
+                    road.Timers[k].LaneFilter.NotTags.Mask = reader.ReadUInt32();
+                    float3 times = ReadFloat3(reader);
+                    Check(times.x >= 0f && times.y >= 0f, "timer");
+                    (road.Timers[k].OpenSeconds, road.Timers[k].StoppedSeconds, road.Timers[k].Offset) = (times.x, times.y, times.z);
+                }
                 bool isBaked = (road.Data.Id & BakedBit) != 0;
                 Check(road.Data.Id != 0 && ids.Add(road.Data.Id) && (!isBaked || replaced.Contains(road.Data.Id)), "road id");
                 Check(road.Data.Type <= ZoneShapeType.Junction, "road type");

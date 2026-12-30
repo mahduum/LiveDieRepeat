@@ -1,6 +1,8 @@
 using System.Collections.Generic;
 using Data;
 using Runtime.ZoneGraphData;
+using Unity.Collections;
+using Unity.Entities;
 using Unity.Mathematics;
 
 namespace ZoneGraphTestSupport
@@ -46,6 +48,49 @@ namespace ZoneGraphTestSupport
             int size = 2;
             while (CountLanes(size) < lanes) size++;
             return size;
+        }
+
+        /* The same kind of grid made by a player: streets as entities, with generated junctions. Returns the streets. */
+        public static List<Entity> AddPlayerCity(AgentWorld game, int size, ZoneLaneDesc[] lanes = null)
+        {
+            var entities = game.Entities;
+            const float block = 60f, setback = 10f;
+            var street = game.Profiles.GetProfile(lanes ?? new[]
+            {
+                ZoneGraphTestBuilder.Lane(3.5f, ZoneLaneDirection.Forward, Car),
+                ZoneGraphTestBuilder.Lane(3.5f, ZoneLaneDirection.Backward, Car),
+            });
+            var roads = new List<Entity>();
+            var ends = new Dictionary<int2, List<ZoneRoadEnd>>();
+            void AddEnd(int2 junction, ZoneRoadEnd end)
+            {
+                if (!ends.TryGetValue(junction, out var list)) ends.Add(junction, list = new List<ZoneRoadEnd>());
+                list.Add(end);
+            }
+            for (int x = 0; x < size; x++)
+            {
+                for (int z = 0; z < size; z++)
+                {
+                    foreach (var step in new[] { new int2(1, 0), new int2(0, 1) })
+                    {
+                        var to = new int2(x, z) + step;
+                        if (math.any(to >= size)) continue;
+                        float3 start = new float3(x, 0, z) * block, direction = new float3(step.x, 0, step.y);
+                        using var points = new NativeArray<ZoneRoadPoint>(
+                            ZoneGraphTestBuilder.Polyline(start + direction * setback, start + direction * (block - setback)), Allocator.Temp);
+                        var road = ZoneGraphRoads.Create(entities, street, points);
+                        roads.Add(road);
+                        AddEnd(new int2(x, z), new ZoneRoadEnd { Road = road, AtStart = true });
+                        AddEnd(to, new ZoneRoadEnd { Road = road });
+                    }
+                }
+            }
+            foreach (var list in ends.Values)
+            {
+                using var array = new NativeArray<ZoneRoadEnd>(list.ToArray(), Allocator.Temp);
+                ZoneGraphRoads.CreateJunction(entities, array);
+            }
+            return roads;
         }
 
         public static void AddCity(ZoneGraphTestBuilder builder, int size, float blockLength = 60f, float junctionHalfSize = 10f)

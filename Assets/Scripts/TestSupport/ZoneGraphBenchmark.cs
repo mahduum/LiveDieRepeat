@@ -7,10 +7,13 @@ using System.Text;
 using System.Threading;
 using Data;
 using Runtime.ZoneGraphData;
+using Runtime.ZoneGraphNavigationData;
 using Runtime.ZoneGraphNavigationSystems;
+using Unity.Burst;
 using Unity.Collections;
 using Unity.Core;
 using Unity.Entities;
+using Unity.Jobs;
 using Unity.Jobs.LowLevel.Unsafe;
 using Unity.Mathematics;
 using Unity.Transforms;
@@ -21,10 +24,9 @@ namespace ZoneGraphTestSupport
 {
     /* What player-built roads cost while thousands of agents drive: a grid of streets with generated junctions, edited through ZoneGraphRoads as a
        building tool would do it. Numbers only mean something in a player. Build one with the define ZONEGRAPH_BENCHMARK and start it with
-       "-zonegraphBenchmark <result file> [size of the grid] [agents] [region size]". */
+       "-zonegraphBenchmark <result file> [size of the grid] [agents] [region size] [steer]". */
     public static class ZoneGraphBenchmark
     {
-        private const float Block = 60f, Setback = 10f;
         private const int Frames = 1200;
 
 #if ZONEGRAPH_BENCHMARK && !UNITY_EDITOR
@@ -39,7 +41,7 @@ namespace ZoneGraphTestSupport
             try
             {
                 var culture = System.Globalization.CultureInfo.InvariantCulture;
-                result = Run(int.Parse(Argument(2, "60")), int.Parse(Argument(3, "10000")), float.Parse(Argument(4, "128"), culture));
+                result = Run(int.Parse(Argument(2, "60")), int.Parse(Argument(3, "10000")), float.Parse(Argument(4, "128"), culture), Argument(5, "") == "steer");
             }
             catch (Exception exception)
             {
@@ -50,7 +52,7 @@ namespace ZoneGraphTestSupport
         }
 #endif
 
-        public static string Run(int size, int agentCount, float regionSize)
+        public static string Run(int size, int agentCount, float regionSize, bool steers = false)
         {
             var text = new StringBuilder();
             float regionSizeBefore = AgentWorld.RegionSize;
@@ -61,7 +63,7 @@ namespace ZoneGraphTestSupport
             var random = new Random(3);
 
             var watch = Stopwatch.StartNew();
-            var roads = AddCity(game, size);
+            var roads = ZoneGraphCityGenerator.AddPlayerCity(game, size);
             text.AppendLine($"{size} x {size} junctions, {roads.Count} streets, made in {watch.ElapsedMilliseconds} ms, {JobsUtility.JobWorkerCount} workers");
             watch.Restart();
             game.Build();
@@ -76,13 +78,16 @@ namespace ZoneGraphTestSupport
             }
             text.AppendLine($"{lanes} lanes in {game.Regions.Regions.Length} regions, first build {watch.ElapsedMilliseconds} ms");
 
-            var first = game.AddAgent(float3.zero);
+            text.AppendLine(MeasurePathSearch(game.Regions, ref random));
+
+            var first = steers ? AgentWorld.AddAgent(entities, float3.zero, speed: 1.4f, radius: 0.3f, steering: ZoneAgentSteering.Default) : game.AddAgent(float3.zero);
+            text.AppendLine($"{agentCount} agents{(steers ? " that avoid each other" : "")}");
             using (var copies = entities.Instantiate(first, agentCount - 1, Allocator.Temp))
             {
                 for (int i = 0; i < copies.Length; i++)
                 {
                     entities.SetComponentData(copies[i], LocalTransform.FromPosition(places[random.NextInt(places.Count)]));
-                    entities.SetComponentData(copies[i], new Runtime.ZoneGraphNavigationData.ZoneGraphAgentRandom { Value = Random.CreateFromIndex((uint)i) });
+                    entities.SetComponentData(copies[i], new ZoneGraphAgentRandom { Value = Random.CreateFromIndex((uint)i) });
                 }
             }
 
@@ -153,45 +158,49 @@ namespace ZoneGraphTestSupport
             return text.ToString();
         }
 
-        private static List<Entity> AddCity(AgentWorld game, int size)
+        [BurstCompile]
+        private struct FindPathJob : IJob
         {
-            var entities = game.Entities;
-            var street = game.Profiles.GetProfile(new[]
+            public ZoneGraph Graph;
+            public ZoneGraphLaneLocation Start, Goal;
+            public NativeList<ZonePathLane> Path;
+            public NativeReference<float> Length;
+
+            public void Execute()
             {
-                ZoneGraphTestBuilder.Lane(3.5f, ZoneLaneDirection.Forward, ZoneGraphCityGenerator.Car),
-                ZoneGraphTestBuilder.Lane(3.5f, ZoneLaneDirection.Backward, ZoneGraphCityGenerator.Car),
-            });
-            var roads = new List<Entity>();
-            var ends = new Dictionary<int2, List<ZoneRoadEnd>>();
-            void AddEnd(int2 junction, ZoneRoadEnd end)
-            {
-                if (!ends.TryGetValue(junction, out var list)) ends.Add(junction, list = new List<ZoneRoadEnd>());
-                list.Add(end);
+                bool isFound = ZoneGraphPathfinder.FindPath(Graph, Start, Goal, new ZoneGraphPathfinder.Options { LaneChangeCost = 5f }, Path, out float length);
+                Length.Value = isFound ? length : -1f;
             }
-            for (int x = 0; x < size; x++)
+        }
+
+        /* From anywhere to anywhere, on one thread. */
+        private static string MeasurePathSearch(ZoneGraph graph, ref Random random)
+        {
+            using var path = new NativeList<ZonePathLane>(1024, Allocator.TempJob);
+            using var length = new NativeReference<float>(Allocator.TempJob);
+            var times = new List<double>();
+            int found = 0;
+            float longest = 0f;
+            for (int i = 0; i < 201; i++)
             {
-                for (int z = 0; z < size; z++)
-                {
-                    foreach (var step in new[] { new int2(1, 0), new int2(0, 1) })
-                    {
-                        var to = new int2(x, z) + step;
-                        if (math.any(to >= size)) continue;
-                        float3 start = new float3(x, 0, z) * Block, direction = new float3(step.x, 0, step.y);
-                        using var points = new NativeArray<ZoneRoadPoint>(
-                            ZoneGraphTestBuilder.Polyline(start + direction * Setback, start + direction * (Block - Setback)), Allocator.Temp);
-                        var road = ZoneGraphRoads.Create(entities, street, points);
-                        roads.Add(road);
-                        AddEnd(new int2(x, z), new ZoneRoadEnd { Road = road, AtStart = true });
-                        AddEnd(to, new ZoneRoadEnd { Road = road });
-                    }
-                }
+                var job = new FindPathJob { Graph = graph, Start = GetPlace(ref random), Goal = GetPlace(ref random), Path = path, Length = length };
+                var watch = Stopwatch.StartNew();
+                job.Run();
+                if (i == 0) continue; // may include compiling
+                times.Add(watch.Elapsed.TotalMilliseconds);
+                if (length.Value >= 0f) found++;
+                longest = math.max(longest, length.Value);
             }
-            foreach (var list in ends.Values)
+            return $"path search: {found} of {times.Count} found, up to {longest:F0} m, {Statistics(times)}";
+
+            ZoneGraphLaneLocation GetPlace(ref Random generator)
             {
-                using var array = new NativeArray<ZoneRoadEnd>(list.ToArray(), Allocator.Temp);
-                ZoneGraphRoads.CreateJunction(entities, array);
+                int region;
+                do region = generator.NextInt(graph.Regions.Length);
+                while (!graph.Regions[region].Storage.IsCreated || graph.Regions[region].Storage.Value.Lanes.Length == 0);
+                ref var storage = ref graph.Regions[region].Storage.Value;
+                return ZoneGraphQuery.GetLocation(ref storage, generator.NextInt(storage.Lanes.Length), 0f);
             }
-            return roads;
         }
 
         private static string Statistics(List<double> values)

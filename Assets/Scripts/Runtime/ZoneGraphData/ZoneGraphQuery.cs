@@ -98,6 +98,40 @@ namespace Runtime.ZoneGraphData
             return true;
         }
         
+        /*The place at this distance along the lane, at its start or end if the distance lies outside (Unreal: CalculateLocationAlongLane).*/
+        public static ZoneGraphLaneLocation GetLocation(ref ZoneGraphStorage storage, int lane, float distance)
+        {
+            CalculateLaneSegmentIndexAtDistance(ref storage, lane, distance, out int segment);
+            return GetLocation(ref storage, lane, segment, distance);
+        }
+
+        /*Further along the same lane, at most to its end. Cheaper than GetLocation for small steps, because it starts from the known segment.*/
+        public static ZoneGraphLaneLocation Advance(ref ZoneGraphStorage storage, in ZoneGraphLaneLocation location, float distance)
+        {
+            var lane = storage.Lanes[location.LaneHandle.Index];
+            float target = location.DistanceAlongLane + math.max(0f, distance);
+            int segment = math.clamp(location.LaneSegment, lane.PointsBegin, lane.PointsEnd - 2);
+            while (segment < lane.PointsEnd - 2 && storage.LanePointProgressions[segment + 1] < target) segment++;
+            return GetLocation(ref storage, location.LaneHandle.Index, segment, target);
+        }
+
+        private static ZoneGraphLaneLocation GetLocation(ref ZoneGraphStorage storage, int lane, int segment, float distance)
+        {
+            float begin = storage.LanePointProgressions[segment], end = storage.LanePointProgressions[segment + 1];
+            return MakeLocation(ref storage, lane, segment, end > begin ? math.saturate((distance - begin) / (end - begin)) : 0f);
+        }
+
+        private static ZoneGraphLaneLocation MakeLocation(ref ZoneGraphStorage storage, int lane, int segment, float t) => new ZoneGraphLaneLocation
+        {
+            LaneHandle = new ZoneGraphLaneHandle(lane, storage.DataHandle),
+            LaneSegment = segment,
+            DistanceAlongLane = math.lerp(storage.LanePointProgressions[segment], storage.LanePointProgressions[segment + 1], t),
+            Position = math.lerp(storage.LanePoints[segment], storage.LanePoints[segment + 1], t),
+            Direction = math.normalizesafe(storage.LanePoints[segment + 1] - storage.LanePoints[segment]),
+            Tangent = math.normalizesafe(math.lerp(storage.LaneTangentVectors[segment], storage.LaneTangentVectors[segment + 1], t)),
+            Up = math.normalizesafe(math.lerp(storage.LaneUpVectors[segment], storage.LaneUpVectors[segment + 1], t)),
+        };
+
         /*Collects the links of a lane that match the type mask (and, for Adjacent links, the include/exclude flags).*/
         public static bool GetLinkedLanes(
             ref ZoneGraphStorage storage,
@@ -212,17 +246,20 @@ namespace Runtime.ZoneGraphData
             public ZoneGraphTagMask OwnTags;
             /* The lane must run at most 60 degrees away from this direction. Zero = any direction. */
             public float3 Direction;
-            /* Lanes to leave out. Optional. */
-            public NativeHashSet<LaneKey>.ReadOnly Closed;
+            /* Tags that gameplay added count for the filter. Optional. */
+            public ZoneLaneStates.ReadOnly States;
+            public bool SkipsClosed;
         }
 
         /* The nearest open lane, or a closed one if there is no other. */
-        public static bool FindNearestOpenLane(in ZoneGraph graph, LaneSearch search, in NativeHashSet<LaneKey>.ReadOnly closed, out ZoneGraphLaneLocation location)
+        public static bool FindNearestOpenLane(in ZoneGraph graph, LaneSearch search, in ZoneLaneStates.ReadOnly states, out ZoneGraphLaneLocation location)
         {
-            search.Closed = closed;
+            search.States = states;
+            search.SkipsClosed = states.HasClosed;
             if (FindNearestLane(graph, search, out location, out _)) return true;
-            search.Closed = default;
-            return !closed.IsEmpty && FindNearestLane(graph, search, out location, out _);
+            if (!search.SkipsClosed) return false;
+            search.SkipsClosed = false;
+            return FindNearestLane(graph, search, out location, out _);
         }
 
         /*Point nearest to bounds.Center on any lane that passes the tag filter.*/
@@ -281,9 +318,9 @@ namespace Runtime.ZoneGraphData
         private static void SearchLane(ref ZoneGraphStorage storage, int region, ulong road, int laneIndex, in LaneSearch search, ref Nearest nearest)
         {
             var lane = storage.Lanes[laneIndex];
-            if (!search.Filter.Pass(lane.Tags)
+            if (!search.Filter.Pass(search.States.GetTags(ref storage, laneIndex))
                 || !ZoneShapeUtilities.AreLaneTagsCompatible(search.OwnTags, storage.LaneOwnTags[laneIndex], storage.LaneConnectionMask)
-                || (search.Closed.IsCreated && search.Closed.Contains(storage.LaneKeys[laneIndex]))) return;
+                || (search.SkipsClosed && search.States.IsClosed(storage.LaneKeys[laneIndex]))) return;
 
             bool anyDirection = math.all(search.Direction == 0.0f);
             for (int i = lane.PointsBegin; i < lane.PointsEnd - 1; i++)
@@ -322,18 +359,115 @@ namespace Runtime.ZoneGraphData
                 distanceSqr = 0f;
                 if (Lane < 0) return false;
                 distanceSqr = DistanceSqr;
-                location = new ZoneGraphLaneLocation
-                {
-                    LaneHandle = new ZoneGraphLaneHandle(Lane, storage.DataHandle),
-                    LaneSegment = Segment,
-                    DistanceAlongLane = math.lerp(storage.LanePointProgressions[Segment], storage.LanePointProgressions[Segment + 1], T),
-                    Position = Position,
-                    Direction = math.normalizesafe(storage.LanePoints[Segment + 1] - storage.LanePoints[Segment]),
-                    Tangent = math.normalizesafe(math.lerp(storage.LaneTangentVectors[Segment], storage.LaneTangentVectors[Segment + 1], T)),
-                    Up = math.normalizesafe(math.lerp(storage.LaneUpVectors[Segment], storage.LaneUpVectors[Segment + 1], T)),
-                };
+                location = MakeLocation(ref storage, Lane, Segment, T);
                 return true;
             }
+        }
+
+        /* Part of a lane, by distances along it. */
+        public struct LaneSection
+        {
+            public ZoneGraphLaneHandle Lane;
+            public float Start, End;
+        }
+
+        /* All lanes whose centre line touches the box, by road id and then by place in the road. */
+        public static void FindOverlappingLanes(in ZoneGraph graph, in AABB box, in ZoneGraphTagFilter filter, NativeList<ZoneGraphLaneHandle> outLanes,
+            in ZoneLaneStates.ReadOnly states = default)
+        {
+            outLanes.Clear();
+            foreach (var place in FindZones(graph, box))
+            {
+                ref var storage = ref graph.Regions[place.Region].Storage.Value;
+                var zone = storage.Zones[place.Zone];
+                for (int lane = zone.LanesBegin; lane < zone.LanesEnd; lane++)
+                {
+                    if (!filter.Pass(states.GetTags(ref storage, lane))) continue;
+                    var data = storage.Lanes[lane];
+                    for (int i = data.PointsBegin; i < data.PointsEnd - 1; i++)
+                    {
+                        if (!Touches(storage.LanePoints[i], storage.LanePoints[i + 1], box)) continue;
+                        outLanes.Add(new ZoneGraphLaneHandle(lane, storage.DataHandle));
+                        break;
+                    }
+                }
+            }
+        }
+
+        /* The lanes that a round thing blocks: at some place it covers the whole width of the lane. The section is as long as the thing, around the place
+           nearest to its centre. Unreal takes the first segment that qualifies, so its section depends on how the lane is cut into segments. */
+        public static void FindLaneOverlaps(in ZoneGraph graph, float3 center, float radius, in ZoneGraphTagFilter filter, NativeList<LaneSection> outSections,
+            in ZoneLaneStates.ReadOnly states = default)
+        {
+            outSections.Clear();
+            foreach (var place in FindZones(graph, new AABB { Center = center, Extents = radius }))
+            {
+                ref var storage = ref graph.Regions[place.Region].Storage.Value;
+                var zone = storage.Zones[place.Zone];
+                for (int lane = zone.LanesBegin; lane < zone.LanesEnd; lane++)
+                {
+                    float reach = radius - storage.Lanes[lane].Width * 0.5f;
+                    if (reach <= 0f || !FindNearestOnLane(ref storage, lane, new LaneSearch { Bounds = new AABB { Center = center, Extents = reach }, Filter = filter, States = states },
+                            out var nearest, out float distanceSqr) || distanceSqr >= reach * reach) continue;
+                    GetLaneLength(ref storage, (uint)lane, out float length);
+                    outSections.Add(new LaneSection
+                    {
+                        Lane = nearest.LaneHandle, Start = math.max(0f, nearest.DistanceAlongLane - radius), End = math.min(length, nearest.DistanceAlongLane + radius),
+                    });
+                }
+            }
+        }
+
+        private struct ZonePlace : IComparable<ZonePlace>
+        {
+            public ulong Road;
+            public int Region, Zone;
+
+            public int CompareTo(ZonePlace other) => Road.CompareTo(other.Road);
+        }
+
+        /* In the order of their roads, which does not depend on the regions. */
+        private static NativeList<ZonePlace> FindZones(in ZoneGraph graph, in AABB box)
+        {
+            var result = new NativeList<ZonePlace>(Allocator.Temp);
+            for (int i = 0; i < graph.Tree.Length;)
+            {
+                var region = graph.Tree[i];
+                bool overlaps = Overlaps(region, box);
+                i = overlaps ? i + 1 : region.Skip;
+                if (!overlaps || region.Zone < 0) continue;
+                ref var storage = ref graph.Regions[region.Zone].Storage.Value;
+                for (int k = 0; k < storage.ZoneTree.Length;)
+                {
+                    var node = storage.ZoneTree[k];
+                    overlaps = Overlaps(node, box);
+                    k = overlaps ? k + 1 : node.Skip;
+                    if (overlaps && node.Zone >= 0) result.Add(new ZonePlace { Road = storage.Zones[node.Zone].RoadId, Region = region.Zone, Zone = node.Zone });
+                }
+            }
+            result.Sort();
+            return result;
+        }
+
+        private static bool Overlaps(in ZoneTreeNode node, in AABB box) => math.all(node.Min <= box.Max & node.Max >= box.Min);
+
+        /* Cuts the line with the three pairs of planes of the box. */
+        private static bool Touches(float3 start, float3 end, in AABB box)
+        {
+            float3 direction = end - start;
+            float enter = 0f, leave = 1f;
+            for (int axis = 0; axis < 3; axis++)
+            {
+                if (direction[axis] == 0f)
+                {
+                    if (start[axis] < box.Min[axis] || start[axis] > box.Max[axis]) return false;
+                    continue;
+                }
+                float a = (box.Min[axis] - start[axis]) / direction[axis], b = (box.Max[axis] - start[axis]) / direction[axis];
+                enter = math.max(enter, math.min(a, b));
+                leave = math.min(leave, math.max(a, b));
+            }
+            return enter <= leave;
         }
 
         /* The lane with this key. */
@@ -347,25 +481,47 @@ namespace Runtime.ZoneGraphData
             return true;
         }
 
-        /*Index of the lane with this key in one region, or -1. Zones are sorted by road id and have few lanes.*/
+        /*Index of the lane with this key in one region, or -1.*/
         public static int FindLane(ref ZoneGraphStorage storage, in LaneKey key)
+        {
+            int zone = FindZone(ref storage, key.Road);
+            if (zone < 0) return -1;
+            for (int lane = storage.Zones[zone].LanesBegin; lane < storage.Zones[zone].LanesEnd; lane++)
+            {
+                if (storage.LaneKeys[lane].Equals(key)) return lane;
+            }
+            return -1;
+        }
+
+        /*Index of the zone of this road in one region, or -1. Zones are sorted by road id.*/
+        public static int FindZone(ref ZoneGraphStorage storage, ulong road)
         {
             int low = 0, high = storage.Zones.Length - 1;
             while (low <= high)
             {
                 int middle = (low + high) >> 1;
-                ref var zone = ref storage.Zones[middle];
-                if (zone.RoadId == key.Road)
-                {
-                    for (int lane = zone.LanesBegin; lane < zone.LanesEnd; lane++)
-                    {
-                        if (storage.LaneKeys[lane].Equals(key)) return lane;
-                    }
-                    return -1;
-                }
-                if (zone.RoadId < key.Road) low = middle + 1; else high = middle - 1;
+                ulong id = storage.Zones[middle].RoadId;
+                if (id == road) return middle;
+                if (id < road) low = middle + 1; else high = middle - 1;
             }
             return -1;
+        }
+
+        /*Width of the lanes left (x) and right (y) of this one that are for the same kind of traffic. Unreal counts all neighbours, which lets pedestrians
+          spread onto the street.*/
+        public static float2 GetFreeSpace(ref ZoneGraphStorage storage, int laneIndex)
+        {
+            var lane = storage.Lanes[laneIndex];
+            float2 space = 0f;
+            for (int i = lane.LinksBegin; i < lane.LinksEnd; i++)
+            {
+                var link = storage.LaneLinks[i];
+                if (link.Type != ZoneLaneLinkType.Adjacent || !ZoneShapeUtilities.AreLaneTagsCompatible(storage.LaneOwnTags[laneIndex], storage.LaneOwnTags[link.DestinationLaneIndex], storage.LaneConnectionMask)) continue;
+                float width = storage.Lanes[link.DestinationLaneIndex].Width;
+                if (link.HasFlags(ZoneLaneLinkFlags.Left)) space.x += width;
+                else if (link.HasFlags(ZoneLaneLinkFlags.Right)) space.y += width;
+            }
+            return space;
         }
 
         public static bool HasLink(ref ZoneGraphStorage storage, int fromLane, int toLane, ZoneLaneLinkType type)

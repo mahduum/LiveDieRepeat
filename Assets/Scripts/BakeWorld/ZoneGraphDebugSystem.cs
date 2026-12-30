@@ -1,7 +1,10 @@
 #if UNITY_EDITOR
 using Runtime.ZoneGraphData;
+using Runtime.ZoneGraphNavigationData;
+using Runtime.ZoneGraphNavigationSystems;
 using Unity.Entities;
 using Unity.Mathematics;
+using Unity.Transforms;
 using UnityEngine;
 using Random = Unity.Mathematics.Random;
 
@@ -77,6 +80,48 @@ namespace BakeWorld
             foreach (float angle in stackalloc[] { 135f, 225f })
             {
                 Debug.DrawLine(to, to + math.mul(quaternion.AxisAngle(up, math.radians(angle)), forward), colour, Seconds);
+            }
+        }
+    }
+
+    /* Draws in every frame of Play Mode: a red bar at the beginning of stopped lanes, and yellow lines from waiting agents to their places. */
+    public partial struct ZoneLaneStateDebugSystem : ISystem
+    {
+        private const int MaxLanes = 5000;
+
+        public void OnCreate(ref SystemState state)
+        {
+            state.RequireForUpdate<ZoneGraphDataSource>();
+            state.RequireForUpdate<ZoneLaneStates>();
+        }
+
+        public void OnUpdate(ref SystemState state)
+        {
+            var graph = SystemAPI.GetSingleton<ZoneGraphDataSource>().Graph;
+            state.EntityManager.CompleteDependencyBeforeRO<ZoneLaneStates>();
+            var states = SystemAPI.GetSingleton<ZoneLaneStates>().AsReadOnly();
+            if (!graph.IsCreated || !states.HasStopped) return;
+
+            int lanes = 0;
+            foreach (var region in graph.Regions)
+            {
+                if (!region.Storage.IsCreated) continue;
+                ref var storage = ref region.Storage.Value;
+                for (int i = 0; i < storage.Lanes.Length && lanes < MaxLanes; i++, lanes++)
+                {
+                    if (!states.IsStopped(storage.LaneKeys[i])) continue;
+                    var lane = storage.Lanes[i];
+                    float3 start = storage.LanePoints[lane.PointsBegin];
+                    float3 side = math.cross(storage.LaneTangentVectors[lane.PointsBegin], storage.LaneUpVectors[lane.PointsBegin]) * (lane.Width * 0.5f);
+                    Debug.DrawLine(start - side, start + side, Color.red);
+                }
+            }
+
+            foreach (var (waiting, path, transform, entity) in SystemAPI.Query<RefRO<ZoneWaiting>, RefRO<ZoneGraphShortPath>, RefRO<LocalTransform>>().WithEntityAccess())
+            {
+                if (waiting.ValueRO.Slot < 0 || !graph.Contains(path.ValueRO.NextLaneHandle)) continue;
+                var behaviour = state.EntityManager.GetSharedComponent<ZoneAgentBehaviour>(entity);
+                Debug.DrawLine(transform.ValueRO.Position, ZoneCrossings.GetPlace(graph, behaviour, path.ValueRO.NextLaneHandle, waiting.ValueRO.Slot), Color.yellow);
             }
         }
     }

@@ -1,0 +1,71 @@
+%YAML 1.1
+%TAG !u! tag:unity3d.com,2011:
+--- !u!114 &11400000
+MonoBehaviour:
+  m_ObjectHideFlags: 0
+  m_CorrespondingSourceObject: {fileID: 0}
+  m_PrefabInstance: {fileID: 0}
+  m_PrefabAsset: {fileID: 0}
+  m_GameObject: {fileID: 0}
+  m_Enabled: 1
+  m_EditorHideFlags: 0
+  m_Script: {fileID: 11500000, guid: 0eb5b94d88dc20647858e14ed9fae8ea, type: 3}
+  m_Name: Pedestrian
+  m_EditorClassIdentifier: ZoneGraph.Runtime::Data.ZoneAgentProfile
+  _laneWeights: []
+  _walksBesideCentre: 1
+  _crossingTags:
+    Mask: 4
+  _slotSize: 0.7
+  _slotOffset: 0.75
+  _steers: 1
+  _steering:
+    MaxSpeedScale: 1.43
+    MaxAcceleration: 2.5
+    HeightSmoothingTime: 0.2
+    ReactionTime: 0.3
+    LookAheadTime: 1
+    TargetMoveThreshold: 0.15
+    TargetMoveThresholdVariance: 0.1
+    LowSpeedThreshold: 0.03
+    TargetSpeedHysteresisScale: 0.85
+    TargetSelectionCooldown: 1.5
+    TargetSelectionCooldownVariance: 0.5
+    DeadZoneRadius: 0.15
+    ObstacleDetectionDistance: 4
+    StartOfPathDuration: 1
+    EndOfPathDuration: 0.5
+    StartOfPathAvoidanceScale: 0
+    EndOfPathAvoidanceScale: 0.1
+    StandingObstacleAvoidanceScale: 0.65
+    StaticObstacleClearanceScale: 0.7
+    SeparationRadiusScale: 0.9
+    ObstacleSeparationStiffness: 2.5
+    ObstacleSeparationDistance: 0.75
+    EnvironmentSeparationStiffness: 5
+    EnvironmentSeparationDistance: 0.5
+    EnvironmentSeparationBehindEdgeDistanceScale: 1
+    PredictiveAvoidanceTime: 2.5
+    EnvironmentPredictiveAvoidanceTime: 1
+    PredictiveAvoidanceRadiusScale: 0.65
+    PredictiveAvoidanceDistance: 0.75
+    EnvironmentPredictiveAvoidanceDistance: 0.3
+    ObstaclePredictiveAvoidanceStiffness: 7
+    EnvironmentPredictiveAvoidanceStiffness: 2
+    GhostObstacleDetectionDistance: 3
+    GhostToTargetMaxDeviation: 0.8
+    GhostSteeringReactionTime: 2
+    GhostStandSlowdownRadius: 0.15
+    GhostMaxSpeed: 2.5
+    GhostMaxAcceleration: 3
+    GhostVelocityDampingTime: 0.4
+    GhostSeparationRadiusScale: 0.8
+    GhostSeparationDistance: 0.2
+    GhostSeparationStiffness: 2
+    MovingObstacleAvoidanceScale: 3
+    MovingObstacleDirectionalScale: 0.1
+    MovingObstaclePersonalSpaceScale: 3
+    OrientationSmoothingTime: 0.3
+    OrientationEndOfPathDuration: 1
+    MovingTargetWeight: 0.4
+    StandingTargetWeight: 0.95

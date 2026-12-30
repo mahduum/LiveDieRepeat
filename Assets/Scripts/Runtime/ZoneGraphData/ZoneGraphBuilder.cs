@@ -145,6 +145,7 @@ namespace Runtime.ZoneGraphData
                 pointBegin += road.Points.Length;
                 zoneBounds[zoneIndex] = zone.Bounds;
                 zone.IsHandDrawn = road.Type == ZoneShapeType.Polygon;
+                zone.IsJunction = road.Type != ZoneShapeType.Spline;
                 zones[zoneIndex++] = zone;
                 storage.Bounds.Encapsulate(zone.Bounds);
             }

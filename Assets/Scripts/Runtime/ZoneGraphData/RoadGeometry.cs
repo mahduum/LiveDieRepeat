@@ -69,6 +69,14 @@ namespace Runtime.ZoneGraphData
             hash.Update(Ups.Ptr + lane.PointsBegin, (int)size);
             hash.Update(lane.Width);
             hash.Update(lane.Tags.Mask);
+            // agents also use the space beside the lane
+            for (int i = lane.LinksBegin; i < lane.LinksEnd; i++)
+            {
+                if ((Links[i].Type & ZoneLaneLinkType.Adjacent) == 0) continue;
+                hash.Update((uint)Links[i].Flags);
+                hash.Update(Lanes[Links[i].DestinationLaneIndex].Width);
+                hash.Update(OwnTags[Links[i].DestinationLaneIndex].Mask);
+            }
             return hash.DigestHash64().x;
         }
 

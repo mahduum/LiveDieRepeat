@@ -82,12 +82,4 @@ namespace Runtime.ZoneGraphData
         /* Only for junctions: ids of entries are never reused, or a new road would inherit closed lanes. */
         public int NextEntryId;
     }
-
-    /* Singleton with the lanes that agents must not enter, on the entity of ZoneGraphPublishSystem. By permanent key, so it survives
-       rebuilds and scenes that are unloaded. Change it with ZoneGraphRoads.SetLaneClosed; jobs read it like ZoneGraphDataSource. */
-    public struct ZoneClosedLanes : IComponentData
-    {
-        public NativeHashSet<LaneKey> Keys;
-        public uint Version;
-    }
 }

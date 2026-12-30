@@ -40,7 +40,7 @@ namespace ZoneGraphTests
                 var shapes = roots.SelectMany(root => root.GetComponentsInChildren<Runtime.ZoneShape>()).ToArray();
                 Assert.AreEqual(ZoneGraphRoadSet.Load().roads.Length, shapes.Length);
                 foreach (var shape in shapes) Assert.IsNotNull(shape.GetZoneLaneProfile() as Object, $"{shape.name} has no lane profile");
-                int agents = roots.Sum(root => root.GetComponentsInChildren<Runtime.ZoneGraphAgents.ZoneGraphAgentAuthoring>().Length);
+                int agents = roots.Sum(root => root.GetComponentsInChildren<Runtime.ZoneGraphAuthoring.ZoneGraphAgentAuthoring>().Length);
                 Assert.AreEqual(ZoneGraphTestSceneBuilder.AgentCount, agents);
             }
             finally

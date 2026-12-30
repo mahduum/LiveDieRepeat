@@ -45,6 +45,8 @@ namespace Runtime.ZoneGraphData
         public ulong RoadId;
         /*Its lanes are linked over larger gaps, see ZoneGraphBuildSettings.HandDrawnTolerance*/
         public bool IsHandDrawn;
+        /*Hand-drawn or generated*/
+        public bool IsJunction;
         /*Tags of the road, already included in the tags of its lanes*/
         public ZoneGraphTagMask Tags;
     }

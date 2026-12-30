@@ -36,16 +36,17 @@ namespace ZoneGraphTests
             _world = new World("ZoneGraph agent test");
             _time = 0;
             _roadsAreClosed = false;
+            _states = ZoneLaneStates.Create(Allocator.Persistent);
         }
 
-        private NativeHashSet<LaneKey> _closed;
+        private ZoneLaneStates _states;
 
         [TearDown]
         public void TearDown()
         {
             _world.EntityManager.CompleteAllTrackedJobs();
             _world.Dispose();
-            if (_closed.IsCreated) _closed.Dispose();
+            _states.Dispose();
             if (_blob.IsCreated)
             {
                 _table.Dispose();
@@ -277,8 +278,7 @@ namespace ZoneGraphTests
             var entities = _world.EntityManager;
             _graph = entities.CreateEntity(typeof(ZoneGraphDataSource));
             entities.SetComponentData(_graph, new ZoneGraphDataSource { Graph = _table });
-            _closed = new NativeHashSet<LaneKey>(1, Allocator.Persistent);
-            entities.AddComponentData(entities.CreateEntity(), new ZoneClosedLanes { Keys = _closed });
+            entities.AddComponentData(entities.CreateEntity(), _states);
             _agent = AgentWorld.AddAgent(entities, position, filter);
             for (int i = 1; i < agentCount; i++) entities.Instantiate(_agent);
 

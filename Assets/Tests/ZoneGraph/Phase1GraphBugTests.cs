@@ -2,7 +2,7 @@ using System.Linq;
 using System.Reflection;
 using Data;
 using NUnit.Framework;
-using Runtime.ZoneGraphAgents;
+using Runtime.ZoneGraphAuthoring;
 using Runtime.ZoneGraphData;
 using Unity.Mathematics;
 using UnityEditor;

@@ -3,6 +3,7 @@ using Data;
 using Unity.Collections;
 using Unity.Entities;
 using Unity.Mathematics;
+using UnityEngine;
 
 namespace Runtime
 {
@@ -78,6 +79,31 @@ namespace Runtime.ZoneGraphData
         /* The road end this entry was made for, 0 if unknown. Only for ZoneGraphRoads. */
         public ulong RoadId;
         public bool AtRoadStart;
+    }
+
+    /* A light on a road or junction: agents wait before the lanes that pass the filter while it is not open. A lane that several timers apply to is
+       open when all of them are. Runs on the time of the game. */
+    [Serializable]
+    [InternalBufferCapacity(0)]
+    public struct ZoneLaneTimer : IBufferElementData
+    {
+        public const int MaxPerRoad = 32;
+
+        [Tooltip("Lanes of this road or junction that the timer stops, by their tags. Empty = all.")]
+        public ZoneGraphTagFilter LaneFilter;
+        [Tooltip("Seconds.")]
+        [Min(0f)] public float OpenSeconds;
+        [Min(0f)] public float StoppedSeconds;
+        [Tooltip("Seconds by which this timer is ahead of others.")]
+        public float Offset;
+
+        public readonly bool IsOpen(double time)
+        {
+            double period = (double)OpenSeconds + StoppedSeconds;
+            if (!(StoppedSeconds > 0f) || !(period < double.PositiveInfinity)) return true;
+            double phase = math.fmod(time + Offset, period);
+            return (phase < 0.0 ? phase + period : phase) < OpenSeconds;
+        }
     }
 
     /* Blob version of IZoneLaneProfile: lane descs ordered from the shape's right edge to its left edge. */

@@ -13,7 +13,7 @@ namespace Runtime.ZoneGraphNavigationSystems
        ZoneGraphAgentSettings.Speed and writes the result to MoveTarget (where steering should go) and
        ZoneGraphLaneLocationFragment (where the agent is on the graph). It does not move the transform itself, that is
        ZoneGraphAgentMoveSystem's job. At the end of a path it:
-         - switches to NextLaneHandle when set and raises CurrentLaneChangedSignal,
+         - switches to NextLaneHandle when set and raises CurrentLaneChangedSignal, or lets the agent wait (ZoneWaiting) when that lane is stopped,
          - raises FollowPointPathDoneSignal so ZoneGraphLaneNavigationSystem plans the next path (next frame).
        The agent stops at the end of its path for the rest of that frame and catches up in the next one, so its average
        speed is right but these two steps are uneven. Smooth steps would need the next path before this one ends.
@@ -49,6 +49,8 @@ namespace Runtime.ZoneGraphNavigationSystems
             state.Dependency = new FollowPathJob
             {
                 DeltaTime = SystemAPI.Time.DeltaTime,
+                Time = SystemAPI.Time.ElapsedTime,
+                States = SystemAPI.GetSingleton<ZoneLaneStates>().AsReadOnly(),
                 Graph = graph,
                 LaneChangedSignal = _laneChangedLookup,
                 PathDoneSignal = _pathDoneLookup,
@@ -56,9 +58,12 @@ namespace Runtime.ZoneGraphNavigationSystems
         }
 
         [BurstCompile]
+        [WithPresent(typeof(ZoneWaiting))]
         private partial struct FollowPathJob : IJobEntity
         {
             public float DeltaTime;
+            public double Time;
+            [ReadOnly] public ZoneLaneStates.ReadOnly States;
             public ZoneGraph Graph;
 
             // Only the enabled bit of the iterated entity is written; enabled bits are updated atomically, so writing them
@@ -66,8 +71,8 @@ namespace Runtime.ZoneGraphNavigationSystems
             [NativeDisableParallelForRestriction] public ComponentLookup<CurrentLaneChangedSignal> LaneChangedSignal;
             [NativeDisableParallelForRestriction] public ComponentLookup<FollowPointPathDoneSignal> PathDoneSignal;
 
-            private void Execute(Entity entity, in ZoneGraphAgentSettings settings, ref ZoneGraphShortPath shortPath,
-                ref ZoneGraphLaneLocationFragment laneLocation, ref MoveTarget moveTarget)
+            private void Execute(Entity entity, in ZoneGraphAgentSettings settings, in ZoneAgentBehaviour behaviour, ref ZoneGraphShortPath shortPath,
+                ref ZoneGraphLaneLocationFragment laneLocation, ref MoveTarget moveTarget, ref ZoneWaiting waiting, EnabledRefRW<ZoneWaiting> isWaiting)
             {
                 if (shortPath.IsDone())
                 {
@@ -80,8 +85,6 @@ namespace Runtime.ZoneGraphNavigationSystems
                     return;
                 }
 
-                moveTarget.PreviousAction = moveTarget.CurrentAction;
-
                 if (shortPath.NumPoints == 1)
                 {
                     // stand path
@@ -90,7 +93,7 @@ namespace Runtime.ZoneGraphNavigationSystems
                     moveTarget.Forward = math.normalizesafe(standPoint.Tangent.ToXZ(), moveTarget.Forward);
                     moveTarget.DistanceToGoal = 0.0f;
                     moveTarget.DesiredSpeed = 0.0f;
-                    moveTarget.CurrentAction = MovementAction.Stand;
+                    moveTarget.Start(MovementAction.Stand, Time);
                     moveTarget.IntentAtGoal = MovementAction.Stand;
                     shortPath.bDone = 1;
                     return;
@@ -98,7 +101,8 @@ namespace Runtime.ZoneGraphNavigationSystems
 
                 var lastPoint = shortPath.Points[shortPath.NumPoints - 1];
                 float pathLength = lastPoint.Distance;
-                float step = settings.Speed * DeltaTime;
+                // the target waits for an agent that falls behind
+                float step = moveTarget.SteeringFallingBehind ? 0.0f : settings.Speed * DeltaTime;
                 float progress = shortPath.ProgressDistance + step;
                 shortPath.ProgressDistance = math.min(progress, pathLength);
 
@@ -120,8 +124,9 @@ namespace Runtime.ZoneGraphNavigationSystems
                 moveTarget.Forward = math.normalizesafe(math.lerp(from.Tangent.ToXZ(), to.Tangent.ToXZ(), t), moveTarget.Forward);
                 moveTarget.DistanceToGoal = pathLength - shortPath.ProgressDistance;
                 moveTarget.DesiredSpeed = settings.Speed;
-                moveTarget.CurrentAction = MovementAction.Move;
+                moveTarget.Start(MovementAction.Move, Time);
                 moveTarget.IntentAtGoal = shortPath.EndOfPathIntent;
+                moveTarget.IsOffBoundaries = (from.bOffLane | to.bOffLane) != 0;
 
                 laneLocation.DistanceAlongLane = math.lerp(from.DistanceAlongLane, to.DistanceAlongLane, t);
 
@@ -137,19 +142,29 @@ namespace Runtime.ZoneGraphNavigationSystems
                 laneLocation.DistanceAlongLane = shortPath.TargetDistanceAlongLane;
 
                 // a next lane of an older graph is ignored, the agent then plans again from where it is
-                if (Graph.Contains(shortPath.NextLaneHandle))
+                if (shortPath.bPartialResult == 0 && !isWaiting.ValueRO && Graph.Contains(shortPath.NextLaneHandle))
                 {
+                    if (ZoneCrossings.MustStop(Graph, States, behaviour, laneLocation.LaneHandle, shortPath.NextLaneHandle))
+                    {
+                        waiting = ZoneWaiting.Start;
+                        isWaiting.ValueRW = true;
+                        moveTarget.Start(MovementAction.Stand, Time);
+                        moveTarget.DesiredSpeed = 0.0f;
+                        return;
+                    }
                     ZoneGraphQuery.GetLaneLength(ref Graph.GetStorage(shortPath.NextLaneHandle), (uint)shortPath.NextLaneHandle.Index, out var nextLaneLength);
                     laneLocation.LaneHandle = shortPath.NextLaneHandle;
                     // outgoing lanes and opposite adjacent (U-turn) lanes both start next to our end point
                     laneLocation.DistanceAlongLane = 0.0f;
                     laneLocation.LaneLength = nextLaneLength;
+                    shortPath.NextLaneHandle = ZoneGraphLaneHandle.Default;
+                    shortPath.NextExitLinkType = ZoneLaneLinkType.None;
                     LaneChangedSignal.SetComponentEnabled(entity, true);
                 }
 
                 if (shortPath.EndOfPathIntent == MovementAction.Stand)
                 {
-                    moveTarget.CurrentAction = MovementAction.Stand;
+                    moveTarget.Start(MovementAction.Stand, Time);
                     moveTarget.DesiredSpeed = 0.0f;
                 }
 
@@ -158,8 +173,7 @@ namespace Runtime.ZoneGraphNavigationSystems
         }
     }
 
-    /* Minimal "steering": puts the agent exactly on its MoveTarget and faces it along MoveTarget.Forward.
-       Replace with real steering/avoidance later (Mass: UMassSteerToMoveTargetProcessor + movement). */
+    /* Agents without steering (ZoneGraphSteeringSystem): puts them exactly on their MoveTarget and faces them along MoveTarget.Forward. */
     [UpdateAfter(typeof(ZoneGraphPathFollowSystem))]
     [UpdateBefore(typeof(TransformSystemGroup))]
     [BurstCompile]
@@ -179,6 +193,7 @@ namespace Runtime.ZoneGraphNavigationSystems
 
         [BurstCompile]
         [WithAll(typeof(ZoneGraphAgentSettings))]
+        [WithNone(typeof(ZoneAgentMotion))]
         private partial struct MoveJob : IJobEntity
         {
             private void Execute(in MoveTarget moveTarget, in ZoneGraphLaneLocationFragment laneLocation, ref LocalTransform transform)

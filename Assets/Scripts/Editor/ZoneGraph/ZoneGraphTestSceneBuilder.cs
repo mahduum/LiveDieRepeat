@@ -1,7 +1,7 @@
 using System.Collections.Generic;
 using System.IO;
 using Data;
-using Runtime.ZoneGraphAgents;
+using Runtime.ZoneGraphAuthoring;
 using Unity.Mathematics;
 using Unity.Scenes;
 using UnityEditor;

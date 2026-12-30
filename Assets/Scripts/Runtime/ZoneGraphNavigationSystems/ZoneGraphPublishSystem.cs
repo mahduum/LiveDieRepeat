@@ -29,7 +29,7 @@ namespace Runtime.ZoneGraphNavigationSystems
             // On the system's own entity: Unity copies ordinary entities of the editor world into the game when Play Mode starts,
             // which would give the game a second singleton.
             state.EntityManager.AddComponentData(state.SystemHandle, new ZoneGraphDataSource { RoadRegions = new NativeHashMap<ulong, int>(16, Allocator.Persistent) });
-            state.EntityManager.AddComponentData(state.SystemHandle, new ZoneClosedLanes { Keys = new NativeHashSet<LaneKey>(16, Allocator.Persistent) });
+            state.EntityManager.AddComponentData(state.SystemHandle, ZoneLaneStates.Create(Allocator.Persistent));
             state.Enabled = false;
         }
 
@@ -66,7 +66,7 @@ namespace Runtime.ZoneGraphNavigationSystems
             {
                 state.Dependency = new RepairAgentsJob
                 {
-                    Old = old, New = _current, RoadRegions = source.RoadRegions.AsReadOnly(), Closed = SystemAPI.GetSingleton<ZoneClosedLanes>().Keys.AsReadOnly(),
+                    Old = old, New = _current, RoadRegions = source.RoadRegions.AsReadOnly(), States = SystemAPI.GetSingleton<ZoneLaneStates>().AsReadOnly(), Time = SystemAPI.Time.ElapsedTime,
                 }.ScheduleParallel(state.Dependency);
             }
             state.Dependency = new RetireJob { Update = update, Old = old }.Schedule(state.Dependency);
@@ -79,7 +79,7 @@ namespace Runtime.ZoneGraphNavigationSystems
             if (_next.IsCreated) _next.Abandon();
             if (_current.IsCreated) ZoneGraphUpdate.DisposeAll(_current);
             state.EntityManager.GetComponentData<ZoneGraphDataSource>(state.SystemHandle).RoadRegions.Dispose();
-            state.EntityManager.GetComponentData<ZoneClosedLanes>(state.SystemHandle).Keys.Dispose();
+            state.EntityManager.GetComponentData<ZoneLaneStates>(state.SystemHandle).Dispose();
         }
 
         [BurstCompile]
@@ -126,7 +126,8 @@ namespace Runtime.ZoneGraphNavigationSystems
         {
             public ZoneGraph Old, New;
             [ReadOnly] public NativeHashMap<ulong, int>.ReadOnly RoadRegions;
-            [ReadOnly] public NativeHashSet<LaneKey>.ReadOnly Closed;
+            [ReadOnly] public ZoneLaneStates.ReadOnly States;
+            public double Time;
 
             private void Execute(in LocalTransform transform, in ZoneGraphAgentSettings settings, ref ZoneGraphLaneLocationFragment location,
                 ref ZoneGraphCachedLaneFragment cachedLane, ref ZoneGraphShortPath path, ref MoveTarget moveTarget, ref LaneLost lost,
@@ -162,11 +163,12 @@ namespace Runtime.ZoneGraphNavigationSystems
                 };
                 path.Reset();
                 cachedLane.Reset();
+                moveTarget.SetPosition(transform);
                 ZoneGraphLaneLocation found = default;
                 // The old lane only counts where the agent is beside it. At its ends another lane may go on right under the agent, for example
                 // when the end moved back or the road was split.
                 if ((exists && ZoneGraphQuery.FindNearestOnLane(ref New.GetStorage(lane), lane.Index, search, out found, out _) && !IsAtEnd(ref New.GetStorage(lane), found))
-                    || ZoneGraphQuery.FindNearestOpenLane(New, search, Closed, out found))
+                    || ZoneGraphQuery.FindNearestOpenLane(New, search, States, out found))
                 {
                     location.Set(ref New.GetStorage(found.LaneHandle), found);
                     pathDone.ValueRW = true;
@@ -174,7 +176,8 @@ namespace Runtime.ZoneGraphNavigationSystems
                 }
 
                 location = new ZoneGraphLaneLocationFragment { LaneHandle = ZoneGraphLaneHandle.Default };
-                moveTarget.CurrentAction = moveTarget.IntentAtGoal = MovementAction.Stand;
+                moveTarget.Start(MovementAction.Stand, Time);
+                moveTarget.IntentAtGoal = MovementAction.Stand;
                 moveTarget.DesiredSpeed = 0.0f;
                 lost.OwnTags = search.OwnTags;
                 lost.Direction = search.Direction;
@@ -193,7 +196,7 @@ namespace Runtime.ZoneGraphNavigationSystems
             {
                 bool isKept = false;
                 if (Old.Contains(path.NextLaneHandle) && ZoneGraphQuery.FindLane(New, RoadRegions, Old.GetKey(path.NextLaneHandle), out var next)
-                    && filter.Pass(New.GetStorage(next).Lanes[next.Index].Tags) && ZoneGraphQuery.HasLink(New, location.LaneHandle, next, path.NextExitLinkType))
+                    && filter.Pass(States.GetTags(ref New.GetStorage(next), next.Index)) && ZoneGraphQuery.HasLink(New, location.LaneHandle, next, path.NextExitLinkType))
                 {
                     path.NextLaneHandle = next;
                     isKept = true;

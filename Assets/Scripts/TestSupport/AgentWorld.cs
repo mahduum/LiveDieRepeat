@@ -24,6 +24,7 @@ namespace ZoneGraphTestSupport
         private readonly EntityQuery _source;
         private readonly FlatGraph _flat = new FlatGraph();
         private double _time;
+        public float DeltaTimeOfSteps = DeltaTime;
 
         public EntityManager Entities => World.EntityManager;
         public ZoneGraph Regions => _source.GetSingleton<ZoneGraphDataSource>().Graph;
@@ -40,7 +41,8 @@ namespace ZoneGraphTestSupport
             var simulation = World.GetExistingSystemManaged<SimulationSystemGroup>();
             simulation.AddSystemToUpdateList(World.GetOrCreateSystem<ZoneGraphBuildSystem>());
             simulation.AddSystemToUpdateList(World.GetOrCreateSystem<ZoneGraphPublishSystem>());
-            simulation.AddSystemToUpdateList(World.GetOrCreateSystem<ZoneClosedLaneSystem>());
+            simulation.AddSystemToUpdateList(World.GetOrCreateSystem<ZoneLaneStateSystem>());
+            simulation.AddSystemToUpdateList(World.GetOrCreateSystem<ZoneLaneTimerSystem>());
             simulation.SortSystems();
             _source = new EntityQueryBuilder(Allocator.Temp).WithAll<ZoneGraphDataSource>().WithOptions(EntityQueryOptions.IncludeSystems).Build(Entities);
             var settings = ZoneGraphBuildSettings.Default;
@@ -86,8 +88,8 @@ namespace ZoneGraphTestSupport
 
         public void Step()
         {
-            _time += DeltaTime;
-            World.SetTime(new TimeData(_time, DeltaTime));
+            _time += DeltaTimeOfSteps;
+            World.SetTime(new TimeData(_time, DeltaTimeOfSteps));
             World.GetExistingSystemManaged<SimulationSystemGroup>().Update();
         }
 
@@ -103,20 +105,12 @@ namespace ZoneGraphTestSupport
         public bool IsLost(Entity agent) => Entities.IsComponentEnabled<LaneLost>(agent);
         public LaneKey Key(Entity agent) => Regions.GetKey(Lane(agent).LaneHandle);
 
-        /* The components of ZoneGraphAgentAuthoring. */
-        public static Entity AddAgent(EntityManager entities, float3 position, ZoneGraphTagFilter filter)
+        public static Entity AddAgent(EntityManager entities, float3 position, ZoneGraphTagFilter filter = default, ZoneAgentBehaviour behaviour = default, float speed = Speed, float radius = 0.5f, ZoneAgentSteering? steering = null)
         {
-            var agent = entities.CreateEntity(typeof(LocalTransform), typeof(ZoneGraphAgentSettings), typeof(ZoneGraphLaneLocationFragment),
-                typeof(ZoneGraphCachedLaneFragment), typeof(ZoneGraphShortPath), typeof(FMassZoneGraphPathRequestFragment), typeof(MoveTarget),
-                typeof(ZoneGraphAgentRandom), typeof(CurrentLaneChangedSignal), typeof(FollowPointPathDoneSignal), typeof(LaneLost));
+            var agent = entities.CreateEntity(typeof(LocalTransform));
             entities.SetComponentData(agent, LocalTransform.FromPosition(position));
-            entities.SetComponentData(agent, new ZoneGraphAgentSettings { Speed = Speed, QueryRadius = 5f, CacheInflateDistance = 2f, AgentRadius = 0.5f, LaneFilter = filter });
-            entities.SetComponentData(agent, new ZoneGraphLaneLocationFragment { LaneHandle = ZoneGraphLaneHandle.Default });
-            entities.SetComponentData(agent, new ZoneGraphCachedLaneFragment { LaneHandle = ZoneGraphLaneHandle.Default });
-            entities.SetComponentData(agent, new ZoneGraphShortPath { NextLaneHandle = ZoneGraphLaneHandle.Default });
-            entities.SetComponentEnabled<CurrentLaneChangedSignal>(agent, false);
-            entities.SetComponentEnabled<FollowPointPathDoneSignal>(agent, false);
-            entities.SetComponentEnabled<LaneLost>(agent, false);
+            ZoneGraphAgents.AddComponents(entities, agent,
+                new ZoneGraphAgentSettings { Speed = speed, QueryRadius = 5f, CacheInflateDistance = 2f, AgentRadius = radius, LaneFilter = filter }, behaviour, 0, steering);
             return agent;
         }
 
@@ -128,8 +122,10 @@ namespace ZoneGraphTestSupport
             receivers.AddSystemToUpdateList(world.GetOrCreateSystem<ZoneGraphLaneNavigationSystem>());
             simulation.AddSystemToUpdateList(receivers);
             simulation.AddSystemToUpdateList(world.GetOrCreateSystem<SignalClearSystem>());
+            simulation.AddSystemToUpdateList(world.GetOrCreateSystem<ZoneWaitSystem>());
             simulation.AddSystemToUpdateList(world.GetOrCreateSystem<ZoneGraphPathFollowSystem>());
             simulation.AddSystemToUpdateList(world.GetOrCreateSystem<ZoneGraphAgentMoveSystem>());
+            simulation.AddSystemToUpdateList(world.GetOrCreateSystem<ZoneGraphSteeringSystem>());
             simulation.SortSystems();
         }
     }
