@@ -12,18 +12,18 @@ namespace Runtime.ZoneGraphNavigationSystems
     [UpdateInGroup(typeof(SimulationSystemGroup), OrderFirst = true)]
     [UpdateAfter(typeof(ZoneGraphPublishSystem))]
     [UpdateBefore(typeof(SignalReceiverSystemGroup))]
-    [BurstCompile]
+    [BurstCompile(OptimizeFor = OptimizeFor.Performance)]
     public partial struct ZoneLaneStateSystem : ISystem
     {
         private uint _version;
 
-        [BurstCompile]
+        [BurstCompile(OptimizeFor = OptimizeFor.Performance)]
         public void OnCreate(ref SystemState state)
         {
             state.RequireForUpdate<ZoneLaneStates>();
         }
 
-        [BurstCompile]
+        [BurstCompile(OptimizeFor = OptimizeFor.Performance)]
         public void OnUpdate(ref SystemState state)
         {
             var states = SystemAPI.GetSingleton<ZoneLaneStates>();
@@ -33,7 +33,7 @@ namespace Runtime.ZoneGraphNavigationSystems
             state.Dependency = new ChooseAgainJob { Graph = graph, States = states.AsReadOnly() }.ScheduleParallel(state.Dependency);
         }
 
-        [BurstCompile]
+        [BurstCompile(OptimizeFor = OptimizeFor.Performance)]
         [WithPresent(typeof(FollowPointPathDoneSignal))]
         [WithOptions(EntityQueryOptions.IncludeDisabledEntities)] // the change is not reported again when they are enabled
         private partial struct ChooseAgainJob : IJobEntity

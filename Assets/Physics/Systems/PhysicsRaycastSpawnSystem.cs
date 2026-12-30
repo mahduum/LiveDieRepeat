@@ -14,7 +14,7 @@ namespace Physics.Systems
     [UpdateAfter(typeof(PhysicsSystemGroup))]
     public partial struct PhysicsRaycastSpawnSystem : ISystem
     {
-        [BurstCompile]
+        [BurstCompile(OptimizeFor = OptimizeFor.Performance)]
         public void OnCreate(ref SystemState state)
         {
             state.RequireForUpdate<EndSimulationEntityCommandBufferSystem.Singleton>();
@@ -22,7 +22,7 @@ namespace Physics.Systems
             state.RequireForUpdate<SpawnObject>();
         }
 
-        [BurstCompile]
+        [BurstCompile(OptimizeFor = OptimizeFor.Performance)]
         public void OnUpdate(ref SystemState state)
         {
             PhysicsWorldSingleton physicsWorldSingleton = SystemAPI.GetSingleton<PhysicsWorldSingleton>();
@@ -76,7 +76,7 @@ namespace Physics.Systems
             }
         }
 
-        [BurstCompile]
+        [BurstCompile(OptimizeFor = OptimizeFor.Performance)]
         public void OnDestroy(ref SystemState state)
         {
             

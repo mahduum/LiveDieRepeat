@@ -19,17 +19,17 @@ namespace Runtime.ZoneGraphNavigationSystems
             ZoneWaitSystem.
        Runs in SignalReceiverSystemGroup, so it sees the signals raised by ZoneGraphPathFollowSystem in the previous frame. */
     [UpdateInGroup(typeof(SignalReceiverSystemGroup))]
-    [BurstCompile]
+    [BurstCompile(OptimizeFor = OptimizeFor.Performance)]
     public partial struct ZoneGraphLaneNavigationSystem : ISystem
     {
-        [BurstCompile]
+        [BurstCompile(OptimizeFor = OptimizeFor.Performance)]
         public void OnCreate(ref SystemState state)
         {
             state.RequireForUpdate<ZoneGraphDataSource>();
             state.RequireForUpdate<ZoneGraphAgentSettings>();
         }
 
-        [BurstCompile]
+        [BurstCompile(OptimizeFor = OptimizeFor.Performance)]
         public void OnUpdate(ref SystemState state)
         {
             var graph = SystemAPI.GetSingleton<ZoneGraphDataSource>().Graph;
@@ -47,7 +47,7 @@ namespace Runtime.ZoneGraphNavigationSystems
         }
 
         /* Agents that are not on a lane yet (or whose lane is not in this graph) look for the nearest lane. */
-        [BurstCompile]
+        [BurstCompile(OptimizeFor = OptimizeFor.Performance)]
         [WithPresent(typeof(LaneLost), typeof(ZoneWaiting))]
         private partial struct SnapToLaneJob : IJobEntity
         {
@@ -105,7 +105,7 @@ namespace Runtime.ZoneGraphNavigationSystems
         }
 
         /* Receiver of CurrentLaneChangedSignal: the cached lane section belongs to the previous lane, rebuild it. */
-        [BurstCompile]
+        [BurstCompile(OptimizeFor = OptimizeFor.Performance)]
         [WithAll(typeof(CurrentLaneChangedSignal))]
         private partial struct LaneChangedJob : IJobEntity
         {
@@ -121,7 +121,7 @@ namespace Runtime.ZoneGraphNavigationSystems
         }
 
         /* Receiver of FollowPointPathDoneSignal: the short path is used up, plan the next one. */
-        [BurstCompile]
+        [BurstCompile(OptimizeFor = OptimizeFor.Performance)]
         [WithAll(typeof(FollowPointPathDoneSignal))]
         [WithDisabled(typeof(ZoneWaiting))]
         private partial struct PathDoneJob : IJobEntity

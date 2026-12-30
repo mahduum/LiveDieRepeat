@@ -16,7 +16,7 @@ namespace Physics.Systems
     [UpdateAfter(typeof(PhysicsSystemGroup))]
     public partial struct ESSSplineHandleSystem : ISystem
     {
-        [BurstCompile]
+        [BurstCompile(OptimizeFor = OptimizeFor.Performance)]
         public void OnCreate(ref SystemState state)
         {
             state.RequireForUpdate<ECSSplineHandleTagComponent>();
@@ -117,7 +117,7 @@ namespace Physics.Systems
             //make use of change filter if it was not processed
         }
 
-        [BurstCompile]
+        [BurstCompile(OptimizeFor = OptimizeFor.Performance)]
         public void OnDestroy(ref SystemState state)
         {
 

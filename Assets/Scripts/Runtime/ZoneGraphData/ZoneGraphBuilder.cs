@@ -29,7 +29,7 @@ namespace Runtime.ZoneGraphData
             return result;
         }
 
-        [BurstCompile]
+        [BurstCompile(OptimizeFor = OptimizeFor.Performance)]
         private struct AssembleJob : IJob
         {
             public NativeArray<RoadGeometry> Roads;
@@ -45,7 +45,7 @@ namespace Runtime.ZoneGraphData
         }
     }
 
-    [BurstCompile]
+    [BurstCompile(OptimizeFor = OptimizeFor.Performance)]
     public struct BuildRoadJob : IJobParallelForDefer
     {
         [ReadOnly] public NativeArray<ZoneRoadSet.Road> Roads;

@@ -13,7 +13,7 @@ namespace Runtime.ZoneGraphNavigationSystems
     [UpdateInGroup(typeof(SimulationSystemGroup), OrderFirst = true)]
     [UpdateAfter(typeof(ZoneGraphPublishSystem))]
     [UpdateBefore(typeof(SignalReceiverSystemGroup))]
-    [BurstCompile]
+    [BurstCompile(OptimizeFor = OptimizeFor.Performance)]
     public partial struct ZoneLaneTimerSystem : ISystem
     {
         private struct Light
@@ -50,7 +50,7 @@ namespace Runtime.ZoneGraphNavigationSystems
             _held.Dispose();
         }
 
-        [BurstCompile]
+        [BurstCompile(OptimizeFor = OptimizeFor.Performance)]
         public void OnUpdate(ref SystemState state)
         {
             bool hasTimers = !_roads.IsEmptyIgnoreFilter;
@@ -67,7 +67,7 @@ namespace Runtime.ZoneGraphNavigationSystems
             state.Dependency = new ForgetJob { Stopped = states.Stopped, Lights = _lights, Held = _held, Resets = states.Resets, Frame = _frame }.Schedule(state.Dependency);
         }
 
-        [BurstCompile]
+        [BurstCompile(OptimizeFor = OptimizeFor.Performance)]
         private partial struct SwitchJob : IJobEntity
         {
             public ZoneGraph Graph;
@@ -149,7 +149,7 @@ namespace Runtime.ZoneGraphNavigationSystems
         }
 
         /* Lanes whose timers are gone are not stopped any more. */
-        [BurstCompile]
+        [BurstCompile(OptimizeFor = OptimizeFor.Performance)]
         private struct ForgetJob : IJob
         {
             public NativeHashSet<LaneKey> Stopped;

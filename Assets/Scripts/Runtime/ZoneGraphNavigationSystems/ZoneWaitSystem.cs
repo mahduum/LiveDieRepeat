@@ -15,12 +15,12 @@ namespace Runtime.ZoneGraphNavigationSystems
        destroyed, disabled or moved never blocks one. */
     [UpdateInGroup(typeof(SimulationSystemGroup), OrderFirst = true)]
     [UpdateAfter(typeof(SignalClearSystem))] // the signals raised here are read in the next frame
-    [BurstCompile]
+    [BurstCompile(OptimizeFor = OptimizeFor.Performance)]
     public partial struct ZoneWaitSystem : ISystem
     {
         private EntityQuery _waiting;
 
-        [BurstCompile]
+        [BurstCompile(OptimizeFor = OptimizeFor.Performance)]
         public void OnCreate(ref SystemState state)
         {
             state.RequireForUpdate<ZoneGraphDataSource>();
@@ -28,7 +28,7 @@ namespace Runtime.ZoneGraphNavigationSystems
             state.RequireForUpdate(_waiting); // agents that can wait: whether one does is not looked at, that would mean waiting for jobs
         }
 
-        [BurstCompile]
+        [BurstCompile(OptimizeFor = OptimizeFor.Performance)]
         public void OnUpdate(ref SystemState state)
         {
             var graph = SystemAPI.GetSingleton<ZoneGraphDataSource>().Graph;
@@ -61,7 +61,7 @@ namespace Runtime.ZoneGraphNavigationSystems
         }
 
         /* Ends the waiting, or takes the next step that does not need a place. */
-        [BurstCompile]
+        [BurstCompile(OptimizeFor = OptimizeFor.Performance)]
         [WithPresent(typeof(FollowPointPathDoneSignal))]
         private partial struct WaitJob : IJobEntity
         {
@@ -106,7 +106,7 @@ namespace Runtime.ZoneGraphNavigationSystems
             }
         }
 
-        [BurstCompile]
+        [BurstCompile(OptimizeFor = OptimizeFor.Performance)]
         private partial struct CollectPlacesJob : IJobEntity
         {
             public ZoneGraph Graph;
@@ -119,7 +119,7 @@ namespace Runtime.ZoneGraphNavigationSystems
             }
         }
 
-        [BurstCompile]
+        [BurstCompile(OptimizeFor = OptimizeFor.Performance)]
         private partial struct GivePlacesJob : IJobEntity
         {
             public ZoneGraph Graph;

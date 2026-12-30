@@ -19,17 +19,17 @@ namespace Runtime.ZoneGraphNavigationSystems
        speed is right but these two steps are uneven. Smooth steps would need the next path before this one ends.
        Single point (stand) paths are completed without a signal so standing agents do not re-plan every frame. */
     [UpdateBefore(typeof(TransformSystemGroup))]
-    [BurstCompile]
+    [BurstCompile(OptimizeFor = OptimizeFor.Performance)]
     public partial struct ZoneGraphPathFollowSystem : ISystem
     {
-        [BurstCompile]
+        [BurstCompile(OptimizeFor = OptimizeFor.Performance)]
         public void OnCreate(ref SystemState state)
         {
             state.RequireForUpdate<ZoneGraphDataSource>();
             state.RequireForUpdate<ZoneGraphShortPath>();
         }
 
-        [BurstCompile]
+        [BurstCompile(OptimizeFor = OptimizeFor.Performance)]
         public void OnUpdate(ref SystemState state)
         {
             var graph = SystemAPI.GetSingleton<ZoneGraphDataSource>().Graph;
@@ -47,7 +47,7 @@ namespace Runtime.ZoneGraphNavigationSystems
             }.ScheduleParallel(state.Dependency);
         }
 
-        [BurstCompile]
+        [BurstCompile(OptimizeFor = OptimizeFor.Performance)]
         [WithPresent(typeof(ZoneWaiting), typeof(CurrentLaneChangedSignal), typeof(FollowPointPathDoneSignal))]
         private partial struct FollowPathJob : IJobEntity
         {
@@ -162,22 +162,22 @@ namespace Runtime.ZoneGraphNavigationSystems
     /* Agents without steering (ZoneGraphSteeringSystem): puts them exactly on their MoveTarget and faces them along MoveTarget.Forward. */
     [UpdateAfter(typeof(ZoneGraphPathFollowSystem))]
     [UpdateBefore(typeof(TransformSystemGroup))]
-    [BurstCompile]
+    [BurstCompile(OptimizeFor = OptimizeFor.Performance)]
     public partial struct ZoneGraphAgentMoveSystem : ISystem
     {
-        [BurstCompile]
+        [BurstCompile(OptimizeFor = OptimizeFor.Performance)]
         public void OnCreate(ref SystemState state)
         {
             state.RequireForUpdate<ZoneGraphAgentSettings>();
         }
 
-        [BurstCompile]
+        [BurstCompile(OptimizeFor = OptimizeFor.Performance)]
         public void OnUpdate(ref SystemState state)
         {
             state.Dependency = new MoveJob().ScheduleParallel(state.Dependency);
         }
 
-        [BurstCompile]
+        [BurstCompile(OptimizeFor = OptimizeFor.Performance)]
         [WithAll(typeof(ZoneGraphAgentSettings))]
         [WithNone(typeof(ZoneAgentMotion))]
         private partial struct MoveJob : IJobEntity

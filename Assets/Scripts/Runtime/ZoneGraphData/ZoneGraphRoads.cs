@@ -55,7 +55,7 @@ namespace Runtime.ZoneGraphData
         }
 
         /* With thousands of roads these searches are only fast enough for every edit when compiled by Burst. */
-        [BurstCompile]
+        [BurstCompile(OptimizeFor = OptimizeFor.Performance)]
         private struct FindRoadJob : IJobChunk
         {
             [ReadOnly] public EntityTypeHandle EntityHandle;
@@ -75,7 +75,7 @@ namespace Runtime.ZoneGraphData
         }
 
         /* Junctions with an entry for the end of a road (RoadId), or with entries that do not know their road and lie at one of the Ends. */
-        [BurstCompile]
+        [BurstCompile(OptimizeFor = OptimizeFor.Performance)]
         private struct FindJunctionsJob : IJobChunk
         {
             [ReadOnly] public EntityTypeHandle EntityHandle;
@@ -552,7 +552,7 @@ namespace Runtime.ZoneGraphData
             return ZoneGraphBuilder.Build(drawn, settings, new ZoneGraphDataHandle(0, 0));
         }
 
-        [BurstCompile]
+        [BurstCompile(OptimizeFor = OptimizeFor.Performance)]
         private struct AddNeighboursJob : IJobChunk
         {
             [ReadOnly] public ComponentTypeHandle<ZoneRoad> RoadHandle;
@@ -760,7 +760,7 @@ namespace Runtime.ZoneGraphData
         }
 
         /* The ends of all roads near the given places. A map may have a hundred thousand roads. */
-        [BurstCompile]
+        [BurstCompile(OptimizeFor = OptimizeFor.Performance)]
         private struct FindEndsJob : IJobChunk
         {
             [ReadOnly] public ComponentTypeHandle<ZoneRoad> RoadHandle;

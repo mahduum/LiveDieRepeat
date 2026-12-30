@@ -158,7 +158,7 @@ namespace ZoneGraphTestSupport
             return text.ToString();
         }
 
-        [BurstCompile]
+        [BurstCompile(OptimizeFor = OptimizeFor.Performance)]
         private struct FindPathJob : IJob
         {
             public ZoneGraph Graph;

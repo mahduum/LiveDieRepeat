@@ -53,10 +53,10 @@ namespace Runtime.CoreSystems
        would make the main thread wait for every job that uses the signals. */
     [UpdateInGroup(typeof(SimulationSystemGroup), OrderFirst = true)]
     [UpdateAfter(typeof(SignalReceiverSystemGroup))]
-    [BurstCompile]
+    [BurstCompile(OptimizeFor = OptimizeFor.Performance)]
     public partial struct SignalClearSystem : ISystem
     {
-        [BurstCompile]
+        [BurstCompile(OptimizeFor = OptimizeFor.Performance)]
         public void OnUpdate(ref SystemState state)
         {
             state.Dependency = new ClearLaneChangedJob().ScheduleParallel(state.Dependency);
@@ -64,13 +64,13 @@ namespace Runtime.CoreSystems
         }
 
         // An EnabledRefRW parameter matches only entities whose signal is enabled, so only raised signals are touched.
-        [BurstCompile]
+        [BurstCompile(OptimizeFor = OptimizeFor.Performance)]
         private partial struct ClearLaneChangedJob : IJobEntity
         {
             private void Execute(EnabledRefRW<CurrentLaneChangedSignal> signal) => signal.ValueRW = false;
         }
 
-        [BurstCompile]
+        [BurstCompile(OptimizeFor = OptimizeFor.Performance)]
         private partial struct ClearPathDoneJob : IJobEntity
         {
             private void Execute(EnabledRefRW<FollowPointPathDoneSignal> signal) => signal.ValueRW = false;

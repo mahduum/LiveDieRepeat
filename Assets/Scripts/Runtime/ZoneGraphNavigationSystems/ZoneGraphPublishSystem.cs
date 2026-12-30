@@ -18,7 +18,7 @@ namespace Runtime.ZoneGraphNavigationSystems
     [UpdateAfter(typeof(BeginSimulationEntityCommandBufferSystem))]
     [UpdateBefore(typeof(FixedStepSimulationSystemGroup))] // fixed steps see the new graph; physics waits for the repair of the agents if there are several steps in this frame
     [UpdateBefore(typeof(SignalReceiverSystemGroup))]
-    [BurstCompile]
+    [BurstCompile(OptimizeFor = OptimizeFor.Performance)]
     public partial struct ZoneGraphPublishSystem : ISystem
     {
         public void OnCreate(ref SystemState state)
@@ -31,7 +31,7 @@ namespace Runtime.ZoneGraphNavigationSystems
             state.Enabled = false;
         }
 
-        [BurstCompile]
+        [BurstCompile(OptimizeFor = OptimizeFor.Performance)]
         public void OnUpdate(ref SystemState state)
         {
             state.Enabled = false;
@@ -67,7 +67,7 @@ namespace Runtime.ZoneGraphNavigationSystems
             state.EntityManager.GetComponentData<ZoneLaneStates>(state.SystemHandle).Dispose();
         }
 
-        [BurstCompile]
+        [BurstCompile(OptimizeFor = OptimizeFor.Performance)]
         private struct MoveRoadsJob : IJob
         {
             public ZoneGraphUpdate Update;
@@ -85,7 +85,7 @@ namespace Runtime.ZoneGraphNavigationSystems
         }
 
         /* Frees the old table and the regions that only it had. */
-        [BurstCompile]
+        [BurstCompile(OptimizeFor = OptimizeFor.Performance)]
         private struct RetireJob : IJob
         {
             public ZoneGraphUpdate Update;
@@ -105,7 +105,7 @@ namespace Runtime.ZoneGraphNavigationSystems
                agent is, planned in this frame by ZoneGraphLaneNavigationSystem,
              - no suitable lane near: the agent stops and is marked LaneLost.
            Disabled agents are repaired too, they could not catch up later. */
-        [BurstCompile]
+        [BurstCompile(OptimizeFor = OptimizeFor.Performance)]
         [WithOptions(EntityQueryOptions.IgnoreComponentEnabledState | EntityQueryOptions.IncludeDisabledEntities)]
         private partial struct RepairAgentsJob : IJobEntity
         {

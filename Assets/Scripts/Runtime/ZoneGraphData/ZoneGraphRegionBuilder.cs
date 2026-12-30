@@ -260,7 +260,7 @@ namespace Runtime.ZoneGraphData
     }
 
     /* Copies the roads of all chunks that changed since the last build. */
-    [BurstCompile]
+    [BurstCompile(OptimizeFor = OptimizeFor.Performance)]
     internal struct CollectRoadsJob : IJobChunk
     {
         [ReadOnly] public ComponentTypeHandle<ZoneRoad> RoadHandle;
@@ -307,7 +307,7 @@ namespace Runtime.ZoneGraphData
     }
 
     /* Updates the copies of the roads, snaps every road that may have moved by that, and finds those that must be built. */
-    [BurstCompile]
+    [BurstCompile(OptimizeFor = OptimizeFor.Performance)]
     internal struct FindChangesJob : IJob
     {
         public ZoneBuildState State;
@@ -561,7 +561,7 @@ namespace Runtime.ZoneGraphData
     }
 
     /* Takes over the new geometry and lists the regions to build with their roads. */
-    [BurstCompile]
+    [BurstCompile(OptimizeFor = OptimizeFor.Performance)]
     internal struct AssignRegionsJob : IJob
     {
         public ZoneBuildState State;
@@ -679,7 +679,7 @@ namespace Runtime.ZoneGraphData
         }
     }
 
-    [BurstCompile]
+    [BurstCompile(OptimizeFor = OptimizeFor.Performance)]
     internal struct BuildRegionJob : IJobParallelForDefer
     {
         [ReadOnly] public NativeArray<ZoneBuildState.Road> Roads;
@@ -700,7 +700,7 @@ namespace Runtime.ZoneGraphData
     }
 
     /* The new table, still without the borders of built regions. */
-    [BurstCompile]
+    [BurstCompile(OptimizeFor = OptimizeFor.Performance)]
     internal struct MakeTableJob : IJob
     {
         public ZoneGraph Previous;
@@ -783,7 +783,7 @@ namespace Runtime.ZoneGraphData
     }
 
     /* Links from the lanes of a built region to lanes of other regions, by the rules of ZoneGraphAssembler. */
-    [BurstCompile]
+    [BurstCompile(OptimizeFor = OptimizeFor.Performance)]
     internal struct FindBorderLinksJob : IJobParallelForDefer
     {
         [ReadOnly] public NativeReference<ZoneGraphUpdate> Update;
@@ -853,7 +853,7 @@ namespace Runtime.ZoneGraphData
 
     /* Writes the borders of the built regions and of all regions that are or were linked to them. Every link exists in both directions, so the
        neighbours need no search: their other links stay, those to built regions are the reverse of what these found. */
-    [BurstCompile]
+    [BurstCompile(OptimizeFor = OptimizeFor.Performance)]
     internal struct MakeBordersJob : IJob
     {
         public ZoneGraph Previous;

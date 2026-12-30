@@ -19,7 +19,7 @@ namespace Runtime.ZoneGraphNavigationSystems
     [UpdateAfter(typeof(ZoneGraphPathFollowSystem))]
     [UpdateBefore(typeof(ZoneGraphAgentMoveSystem))] // it moves the other agents, which must still be where they were
     [UpdateBefore(typeof(TransformSystemGroup))]
-    [BurstCompile]
+    [BurstCompile(OptimizeFor = OptimizeFor.Performance)]
     public partial struct ZoneGraphSteeringSystem : ISystem
     {
         /* Others are on another level when they are this much higher or lower. */
@@ -29,7 +29,7 @@ namespace Runtime.ZoneGraphNavigationSystems
 
         private EntityQuery _agents, _obstacles;
 
-        [BurstCompile]
+        [BurstCompile(OptimizeFor = OptimizeFor.Performance)]
         public void OnCreate(ref SystemState state)
         {
             state.RequireForUpdate<ZoneAgentMotion>();
@@ -37,7 +37,7 @@ namespace Runtime.ZoneGraphNavigationSystems
             _obstacles = SystemAPI.QueryBuilder().WithAll<ZoneObstacle, LocalToWorld>().WithNone<MoveTarget>().Build();
         }
 
-        [BurstCompile]
+        [BurstCompile(OptimizeFor = OptimizeFor.Performance)]
         public void OnUpdate(ref SystemState state)
         {
             // Every place in these arrays is written only because the queries have no enableable components.
@@ -82,7 +82,7 @@ namespace Runtime.ZoneGraphNavigationSystems
         private static int GetBucket(int2 cell, int cellsLength) => (cell.x * 73856093 ^ cell.y * 19349663) & (cellsLength - 2);
 
         /* Not all agents steer. Whether they do is the same for a whole chunk. */
-        [BurstCompile]
+        [BurstCompile(OptimizeFor = OptimizeFor.Performance)]
         private partial struct CollectAgentsJob : IJobEntity, IJobEntityChunkBeginEnd
         {
             [NativeDisableParallelForRestriction] public NativeArray<Neighbour> Neighbours; // every entity has its own index
@@ -129,7 +129,7 @@ namespace Runtime.ZoneGraphNavigationSystems
             }
         }
 
-        [BurstCompile]
+        [BurstCompile(OptimizeFor = OptimizeFor.Performance)]
         private partial struct CollectObstaclesJob : IJobEntity
         {
             [NativeDisableParallelForRestriction] public NativeArray<Neighbour> Neighbours;
@@ -150,7 +150,7 @@ namespace Runtime.ZoneGraphNavigationSystems
         /* Hash grid: the neighbours of bucket i are Sorted[Cells[i]..Cells[i + 1]], in the order of the query. Different cells may share a bucket.
            Only the order is found on one thread, the big structs are moved by CopyJob. Counting in parallel as well took longer, probably because
            of the additional jobs and because each bucket must then be sorted to get the same order in every run (median, player, 23 workers, 300 to 30000 agents). */
-        [BurstCompile]
+        [BurstCompile(OptimizeFor = OptimizeFor.Performance)]
         private struct SortJob : IJob
         {
             [ReadOnly] public NativeArray<int> Buckets;
@@ -166,7 +166,7 @@ namespace Runtime.ZoneGraphNavigationSystems
             }
         }
 
-        [BurstCompile]
+        [BurstCompile(OptimizeFor = OptimizeFor.Performance)]
         private struct CopyJob : IJobFor
         {
             public const int BatchSize = 256;
@@ -233,7 +233,7 @@ namespace Runtime.ZoneGraphNavigationSystems
             public readonly float2 Left => GetLeft(math.normalizesafe(End - Start));
         }
 
-        [BurstCompile]
+        [BurstCompile(OptimizeFor = OptimizeFor.Performance)]
         private partial struct SteerJob : IJobEntity
         {
             [ReadOnly] public NativeArray<Neighbour> Neighbours;
