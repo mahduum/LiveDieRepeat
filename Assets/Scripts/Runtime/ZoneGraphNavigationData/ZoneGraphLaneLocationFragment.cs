@@ -270,7 +270,7 @@ namespace Runtime.ZoneGraphNavigationData
     }
     
     /* One point of the short path an agent is currently following. */
-    public struct MassZoneGraphPathPoint
+    public struct ZoneGraphPathPoint
     {
         public float3 Position;
         /* Ground plane tangent, use Snorm8Vector2D.FromXZ / ToXZ. */
@@ -298,7 +298,7 @@ namespace Runtime.ZoneGraphNavigationData
         /* Distance along the lane at the last path point. */
         public float TargetDistanceAlongLane;
         // FixedList instead of a never-allocated NativeArray, 64 bytes are too few for MaxPoints (3) path points.
-        public FixedList128Bytes<MassZoneGraphPathPoint> Points;
+        public FixedList128Bytes<ZoneGraphPathPoint> Points;
         public ZoneLaneLinkType NextExitLinkType;
         public byte NumPoints;
         /* What the agent should do when it reaches the end of the path (copied from the request). */
@@ -427,7 +427,7 @@ namespace Runtime.ZoneGraphNavigationData
                 travelled += math.distance(previousPosition, position);
                 previousPosition = position;
 
-                Points.Add(new MassZoneGraphPathPoint
+                Points.Add(new ZoneGraphPathPoint
                 {
                     Position = position,
                     Tangent = Snorm8Vector2D.FromXZ(math.normalizesafe(tangent)),
@@ -465,7 +465,7 @@ namespace Runtime.ZoneGraphNavigationData
         {
             Reset();
             cachedLane.GetPointAndTangentAtDistance(currentDistanceAlongLane, out _, out var tangent);
-            Points.Add(new MassZoneGraphPathPoint
+            Points.Add(new ZoneGraphPathPoint
             {
                 Position = currentPosition,
                 Tangent = Snorm8Vector2D.FromXZ(math.normalizesafe(tangent)),
