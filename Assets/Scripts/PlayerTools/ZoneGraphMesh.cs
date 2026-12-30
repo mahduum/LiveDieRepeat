@@ -1,12 +1,13 @@
 using System.Collections.Generic;
 using Runtime.ZoneGraphData;
+using Unity.Collections;
 using Unity.Mathematics;
 using UnityEngine;
 using UnityEngine.Rendering;
 
 namespace PlayerTools
 {
-    /* Makes a mesh from lanes: submesh 0 is the surface, submesh 1 the lines between lanes and arrows in travel direction. Works on the graph itself, so all roads
+    /* Makes a mesh from lanes: submesh 0 is the surface, submesh 1 the lines between lanes (in junctions: ZoneJunctionLines) and arrows in travel direction. Works on the graph itself, so all roads
        look the same, whoever made them. */
     public static class ZoneGraphMesh
     {
@@ -27,14 +28,14 @@ namespace PlayerTools
                 var lane = graph.Lanes[i];
                 float half = lane.Width * 0.5f;
                 AddStrip(ref graph, lane, -half, half, height, s_surface);
-                bool isJunction = graph.Zones[lane.ZoneIndex].IsJunction || graph.Zones[lane.ZoneIndex].IsHandDrawn;
-                if (!isJunction)
+                if (!graph.Zones[lane.ZoneIndex].IsJunction)
                 {
                     AddStrip(ref graph, lane, -half - LineWidth * 0.5f, -half + LineWidth * 0.5f, height + LineHeight, s_lines);
                     AddStrip(ref graph, lane, half - LineWidth * 0.5f, half + LineWidth * 0.5f, height + LineHeight, s_lines);
                     AddArrows(ref graph, lane, height + LineHeight);
                 }
             }
+            AddJunctionLines(ref graph, ids, height + LineHeight);
             mesh.Clear();
             mesh.indexFormat = s_points.Count > ushort.MaxValue ? IndexFormat.UInt32 : IndexFormat.UInt16;
             mesh.SetVertices(s_points);
@@ -43,17 +44,50 @@ namespace PlayerTools
             mesh.SetTriangles(s_lines, 1);
         }
 
+        private static void AddJunctionLines(ref ZoneGraphStorage graph, HashSet<ulong> ids, float height)
+        {
+            using var lines = new NativeList<ZoneJunctionLines.Line>(Allocator.TempJob);
+            for (int i = 0; i < graph.Zones.Length; i++)
+            {
+                if (graph.Zones[i].IsJunction && (ids == null || ids.Contains(graph.Zones[i].RoadId))) ZoneJunctionLines.Find(ref graph, i, lines);
+            }
+            foreach (var line in lines)
+            {
+                var lane = graph.Lanes[line.Lane];
+                float centre = lane.Width * (line.IsRight ? 0.5f : -0.5f);
+                int point = lane.PointsBegin;
+                AddLinePoint(ref graph, lane, line.From, centre, height, ref point, false);
+                for (int i = lane.PointsBegin; i < lane.PointsEnd; i++)
+                {
+                    float distance = graph.LanePointProgressions[i];
+                    if (distance > line.From && distance < line.To) AddLinePoint(ref graph, lane, distance, centre, height, ref point, true);
+                }
+                AddLinePoint(ref graph, lane, line.To, centre, height, ref point, true);
+            }
+        }
+
+        private static void AddLinePoint(ref ZoneGraphStorage graph, in ZoneLaneData lane, float distance, float side, float height, ref int point, bool joinToLast)
+        {
+            ZoneJunctionLines.GetPlace(ref graph, lane, distance, ref point, out var centre, out var right, out var up);
+            AddPair(centre + up * height, right, side - LineWidth * 0.5f, side + LineWidth * 0.5f, joinToLast, s_lines);
+        }
+
+        private static void AddPair(float3 centre, float3 right, float from, float to, bool joinToLast, List<int> triangles)
+        {
+            int index = s_points.Count;
+            s_points.Add(centre + right * from);
+            s_points.Add(centre + right * to);
+            if (!joinToLast) return;
+            triangles.Add(index - 2); triangles.Add(index); triangles.Add(index - 1);
+            triangles.Add(index - 1); triangles.Add(index); triangles.Add(index + 1);
+        }
+
         private static void AddStrip(ref ZoneGraphStorage graph, in ZoneLaneData lane, float from, float to, float height, List<int> triangles)
         {
             for (int i = lane.PointsBegin; i < lane.PointsEnd; i++)
             {
-                float3 up = graph.LaneUpVectors[i], right = math.normalizesafe(math.cross(up, graph.LaneTangentVectors[i])), centre = graph.LanePoints[i] + up * height;
-                int index = s_points.Count;
-                s_points.Add(centre + right * from);
-                s_points.Add(centre + right * to);
-                if (i == lane.PointsBegin) continue;
-                triangles.Add(index - 2); triangles.Add(index); triangles.Add(index - 1);
-                triangles.Add(index - 1); triangles.Add(index); triangles.Add(index + 1);
+                float3 up = graph.LaneUpVectors[i], right = ZoneJunctionLines.GetRight(up, graph.LaneTangentVectors[i]), centre = graph.LanePoints[i] + up * height;
+                AddPair(centre, right, from, to, i != lane.PointsBegin, triangles);
             }
         }
 
