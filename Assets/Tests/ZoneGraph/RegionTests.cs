@@ -692,6 +692,70 @@ namespace ZoneGraphTests
             Assert.That(agents.Select(pair => _game.Position(pair.a)).Distinct().Count(), Is.GreaterThan(3), "test setup");
         }
 
+        /* One edit reaches over many regions. A road is not cut: it belongs to one region, and both ends are linked into others. */
+        [Test]
+        public void RoadAcrossManyRegions_ConnectsRegionsFarApart()
+        {
+            // regions of 50 m: west is in cell 0, east in cell 7, the roads between them in cells 2, 4 and 5, and one road far away
+            _game.AddRoad(1, TwoWay, new float3(5, 0, 0), new float3(40, 0, 0));
+            _game.AddRoad(2, TwoWay, new float3(360, 0, 0), new float3(395, 0, 0));
+            for (ulong i = 0; i < 3; i++) _game.AddRoad(10 + i, TwoWay, new float3(i * 80 + 110, 0, 20), new float3(i * 80 + 140, 0, 20));
+            _game.AddRoad(20, TwoWay, new float3(5, 0, 500), new float3(40, 0, 500));
+            _game.Build();
+            AssertSameAsFullBuild();
+            Assert.AreEqual(6, _game.Regions.Regions.Length, "test setup");
+            var before = CopyRegions();
+            var agent = _game.AddAgent(new float3(6, 0, 0), new ZoneGraphTagFilter());
+            _game.Run(2);
+
+            uint version = _game.Regions.Version;
+            var bridge = _game.AddRoad(3, TwoWay, new float3(40.1f, 0, 0), new float3(359.9f, 0, 0));
+            _game.Build();
+            Assert.AreEqual(version + 1, _game.Regions.Version, "all regions of the edit are published at once");
+            Assert.AreEqual(3, _game.Builder.SampledRoadCount, "the new road and the two that are snapped to it");
+            Assert.AreEqual(3, _game.Builder.BuiltRegionCount, "its own region and those at its two ends");
+            AssertSameAsFullBuild();
+            var after = CopyRegions();
+            foreach (ulong untouched in new ulong[] { 10, 12, 20 })
+            {
+                int region = (int)Handle(untouched).DataHandle.Index;
+                Assert.AreEqual(before[region].Generation, after[region].Generation);
+                Assert.IsTrue(before[region].Storage == after[region].Storage);
+            }
+            Assert.AreEqual(3, new[] { 1ul, 2ul, 3ul }.Select(road => Handle(road).DataHandle.Index).Distinct().Count(), "test setup: three regions");
+
+            // found in all regions that it passes through
+            for (int x = 45; x < 360; x += 10)
+            {
+                var search = new ZoneGraphQuery.LaneSearch { Bounds = new AABB { Center = new float3(x, 0, 0), Extents = 3f } };
+                Assert.IsTrue(ZoneGraphQuery.FindNearestLane(_game.Regions, search, out var lane, out _));
+                Assert.AreEqual(3ul, _game.Regions.GetKey(lane.LaneHandle).Road);
+            }
+
+            // over both borders
+            var roads = new List<ulong>();
+            for (int i = 0; i < 700 && !roads.Contains(2); i++)
+            {
+                _game.Run(1);
+                if (_game.Regions.Contains(_game.Lane(agent).LaneHandle) && (roads.Count == 0 || roads.Last() != _game.Key(agent).Road)) roads.Add(_game.Key(agent).Road);
+            }
+            CollectionAssert.AreEqual(new ulong[] { 1, 3, 2 }, roads);
+
+            // moved to other partners: the regions of the old ones, of the new ones and both of its own
+            _game.AddRoad(4, TwoWay, new float3(5, 0, 800), new float3(40, 0, 800));
+            _game.AddRoad(5, TwoWay, new float3(360, 0, 800), new float3(395, 0, 800));
+            _game.Build();
+            _game.SetPoints(bridge, new float3(40.1f, 0, 800), new float3(359.9f, 0, 800));
+            _game.Build();
+            Assert.AreEqual(5, _game.Builder.SampledRoadCount);
+            Assert.AreEqual(6, _game.Builder.BuiltRegionCount, "those of the four partners, and the old and the new one of the bridge");
+            AssertSameAsFullBuild();
+
+            Entities.DestroyEntity(bridge);
+            _game.Build();
+            AssertSameAsFullBuild();
+        }
+
         /* The next lane lies in another region. The agent's own region is not built again, only its border. */
         [Test]
         public void NextLaneInARebuiltRegion_IsStillReached([Values] bool isRemoved)

@@ -57,8 +57,7 @@ namespace Runtime.ZoneGraphNavigationSystems
 
             private void Execute(Entity entity, in LocalTransform transform, in ZoneGraphAgentSettings settings, in ZoneAgentBehaviour behaviour,
                 ref ZoneGraphLaneLocationFragment laneLocation, ref ZoneGraphCachedLaneFragment cachedLane,
-                ref ZoneGraphShortPath shortPath, ref FMassZoneGraphPathRequestFragment pathRequest,
-                ref ZoneGraphAgentRandom random, ref LaneLost lost, EnabledRefRW<LaneLost> isLost, ref ZoneWaiting waiting, EnabledRefRW<ZoneWaiting> isWaiting, ref MoveTarget moveTarget)
+                ref ZoneGraphShortPath shortPath, ref ZoneGraphAgentRandom random, ref LaneLost lost, EnabledRefRW<LaneLost> isLost, ref ZoneWaiting waiting, EnabledRefRW<ZoneWaiting> isWaiting, ref MoveTarget moveTarget)
             {
                 if (Graph.Contains(laneLocation.LaneHandle))
                 {
@@ -101,7 +100,7 @@ namespace Runtime.ZoneGraphNavigationSystems
 
                 isWaiting.ValueRW = false;
                 PlanNextPath(Graph, States, transform.Position, settings, behaviour, ref laneLocation, ref cachedLane, ref shortPath,
-                    ref pathRequest, ref random, ref waiting, ref isWaiting);
+                    ref random, ref waiting, ref isWaiting);
             }
         }
 
@@ -132,8 +131,7 @@ namespace Runtime.ZoneGraphNavigationSystems
 
             private void Execute(in LocalTransform transform, in MoveTarget moveTarget, in ZoneGraphAgentSettings settings, in ZoneAgentBehaviour behaviour,
                 ref ZoneGraphLaneLocationFragment laneLocation, ref ZoneGraphCachedLaneFragment cachedLane,
-                ref ZoneGraphShortPath shortPath, ref FMassZoneGraphPathRequestFragment pathRequest,
-                ref ZoneGraphAgentRandom random, ref ZoneWaiting waiting, EnabledRefRW<ZoneWaiting> isWaiting)
+                ref ZoneGraphShortPath shortPath, ref ZoneGraphAgentRandom random, ref ZoneWaiting waiting, EnabledRefRW<ZoneWaiting> isWaiting)
             {
                 if (!Graph.Contains(laneLocation.LaneHandle))
                 {
@@ -141,14 +139,13 @@ namespace Runtime.ZoneGraphNavigationSystems
                 }
 
                 PlanNextPath(Graph, States, behaviour.GetPathStart(transform, moveTarget), settings, behaviour, ref laneLocation, ref cachedLane,
-                    ref shortPath, ref pathRequest, ref random, ref waiting, ref isWaiting);
+                    ref shortPath, ref random, ref waiting, ref isWaiting);
             }
         }
 
         private static void PlanNextPath(in ZoneGraph graph, in ZoneLaneStates.ReadOnly states, float3 position, in ZoneGraphAgentSettings settings, in ZoneAgentBehaviour behaviour,
             ref ZoneGraphLaneLocationFragment laneLocation, ref ZoneGraphCachedLaneFragment cachedLane,
-            ref ZoneGraphShortPath shortPath, ref FMassZoneGraphPathRequestFragment pathRequest,
-            ref ZoneGraphAgentRandom random, ref ZoneWaiting waiting, ref EnabledRefRW<ZoneWaiting> isWaiting)
+            ref ZoneGraphShortPath shortPath, ref ZoneGraphAgentRandom random, ref ZoneWaiting waiting, ref EnabledRefRW<ZoneWaiting> isWaiting)
         {
             cachedLane.CacheLaneData(ref graph.GetStorage(laneLocation.LaneHandle), laneLocation.LaneHandle, laneLocation.DistanceAlongLane,
                 laneLocation.LaneLength, settings.CacheInflateDistance);
@@ -187,7 +184,7 @@ namespace Runtime.ZoneGraphNavigationSystems
                 }
             }
 
-            pathRequest.PathRequest = new ZoneGraphShortPathRequest
+            var request = new ZoneGraphShortPathRequest
             {
                 StartPosition = position,
                 TargetDistance = target,
@@ -198,7 +195,7 @@ namespace Runtime.ZoneGraphNavigationSystems
                 EndOfPathOffset = behaviour.WalksBesideCentre ? random.Value.NextFloat(-settings.AgentRadius, settings.AgentRadius) : 0.0f,
             };
             float leftoverDistance = shortPath.LeftoverDistance;
-            shortPath.RequestPath(cachedLane, pathRequest.PathRequest, laneLocation.DistanceAlongLane, settings.AgentRadius);
+            shortPath.RequestPath(cachedLane, request, laneLocation.DistanceAlongLane, settings.AgentRadius);
             shortPath.ProgressDistance = leftoverDistance;
             if (endsBeforeCrossing) shortPath.bPartialResult = 1;
         }

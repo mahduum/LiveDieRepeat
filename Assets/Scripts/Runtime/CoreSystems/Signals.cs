@@ -9,9 +9,11 @@ namespace Runtime.CoreSystems
      * A signal is an enableable tag component that is baked onto every entity that can receive it, DISABLED by default.
      *
      *   Raise   : any sender (main thread or Burst job) enables it on the target entity:
-     *               signalLookup.SetComponentEnabled(entity, true);
-     *             This is not a structural change and is safe from parallel jobs for different entities
-     *             (use [NativeDisableParallelForRestriction] on the lookup when writing other entities than the iterated one).
+     *               - in an IJobEntity for its own entity: an EnabledRefRW<TSignal> parameter and [WithPresent(typeof(TSignal))],
+     *                 without which the job would only visit entities whose signal is already raised,
+     *               - for any other entity: signalLookup.SetComponentEnabled(entity, true), in parallel jobs with
+     *                 [NativeDisableParallelForRestriction] on the lookup.
+     *             Neither is a structural change.
      *   Receive : receiver systems live in SignalReceiverSystemGroup and simply query WithAll<TSignal>() - a query only
      *             matches entities whose TSignal is ENABLED, already grouped into chunks by archetype
      *             (what the old EntitySignalRange/archetype sorting re-implemented by hand).

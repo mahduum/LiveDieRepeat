@@ -45,7 +45,6 @@ namespace Runtime.ZoneGraphNavigationSystems
             target.Add(new ZoneGraphLaneLocationFragment { LaneHandle = ZoneGraphLaneHandle.Default });
             target.Add(new ZoneGraphCachedLaneFragment { LaneHandle = ZoneGraphLaneHandle.Default });
             target.Add(new ZoneGraphShortPath { NextLaneHandle = ZoneGraphLaneHandle.Default });
-            target.Add(new FMassZoneGraphPathRequestFragment());
             target.Add(new MoveTarget());
             target.Add(new ZoneGraphAgentRandom { Value = new Random { state = randomSeed } });
             target.AddDisabled(ZoneWaiting.Start);

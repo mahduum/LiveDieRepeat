@@ -22,16 +22,11 @@ namespace Runtime.ZoneGraphNavigationSystems
     [BurstCompile]
     public partial struct ZoneGraphPathFollowSystem : ISystem
     {
-        private ComponentLookup<CurrentLaneChangedSignal> _laneChangedLookup;
-        private ComponentLookup<FollowPointPathDoneSignal> _pathDoneLookup;
-
         [BurstCompile]
         public void OnCreate(ref SystemState state)
         {
             state.RequireForUpdate<ZoneGraphDataSource>();
             state.RequireForUpdate<ZoneGraphShortPath>();
-            _laneChangedLookup = state.GetComponentLookup<CurrentLaneChangedSignal>();
-            _pathDoneLookup = state.GetComponentLookup<FollowPointPathDoneSignal>();
         }
 
         [BurstCompile]
@@ -43,22 +38,17 @@ namespace Runtime.ZoneGraphNavigationSystems
                 return;
             }
 
-            _laneChangedLookup.Update(ref state);
-            _pathDoneLookup.Update(ref state);
-
             state.Dependency = new FollowPathJob
             {
                 DeltaTime = SystemAPI.Time.DeltaTime,
                 Time = SystemAPI.Time.ElapsedTime,
                 States = SystemAPI.GetSingleton<ZoneLaneStates>().AsReadOnly(),
                 Graph = graph,
-                LaneChangedSignal = _laneChangedLookup,
-                PathDoneSignal = _pathDoneLookup,
             }.ScheduleParallel(state.Dependency);
         }
 
         [BurstCompile]
-        [WithPresent(typeof(ZoneWaiting))]
+        [WithPresent(typeof(ZoneWaiting), typeof(CurrentLaneChangedSignal), typeof(FollowPointPathDoneSignal))]
         private partial struct FollowPathJob : IJobEntity
         {
             public float DeltaTime;
@@ -66,13 +56,9 @@ namespace Runtime.ZoneGraphNavigationSystems
             [ReadOnly] public ZoneLaneStates.ReadOnly States;
             public ZoneGraph Graph;
 
-            // Only the enabled bit of the iterated entity is written; enabled bits are updated atomically, so writing them
-            // from a parallel job is safe as long as every entity is written by one thread.
-            [NativeDisableParallelForRestriction] public ComponentLookup<CurrentLaneChangedSignal> LaneChangedSignal;
-            [NativeDisableParallelForRestriction] public ComponentLookup<FollowPointPathDoneSignal> PathDoneSignal;
-
-            private void Execute(Entity entity, in ZoneGraphAgentSettings settings, in ZoneAgentBehaviour behaviour, ref ZoneGraphShortPath shortPath,
-                ref ZoneGraphLaneLocationFragment laneLocation, ref MoveTarget moveTarget, ref ZoneWaiting waiting, EnabledRefRW<ZoneWaiting> isWaiting)
+            private void Execute(in ZoneGraphAgentSettings settings, in ZoneAgentBehaviour behaviour, ref ZoneGraphShortPath shortPath,
+                ref ZoneGraphLaneLocationFragment laneLocation, ref MoveTarget moveTarget, ref ZoneWaiting waiting, EnabledRefRW<ZoneWaiting> isWaiting,
+                EnabledRefRW<CurrentLaneChangedSignal> laneChanged, EnabledRefRW<FollowPointPathDoneSignal> pathDone)
             {
                 if (shortPath.IsDone())
                 {
@@ -80,7 +66,7 @@ namespace Runtime.ZoneGraphNavigationSystems
                     // was missing for a moment) and the signal is already cleared: ask again, or the agent waits forever.
                     if (shortPath.NumPoints > 1)
                     {
-                        PathDoneSignal.SetComponentEnabled(entity, true);
+                        pathDone.ValueRW = true;
                     }
                     return;
                 }
@@ -159,7 +145,7 @@ namespace Runtime.ZoneGraphNavigationSystems
                     laneLocation.LaneLength = nextLaneLength;
                     shortPath.NextLaneHandle = ZoneGraphLaneHandle.Default;
                     shortPath.NextExitLinkType = ZoneLaneLinkType.None;
-                    LaneChangedSignal.SetComponentEnabled(entity, true);
+                    laneChanged.ValueRW = true;
                 }
 
                 if (shortPath.EndOfPathIntent == MovementAction.Stand)
@@ -168,7 +154,7 @@ namespace Runtime.ZoneGraphNavigationSystems
                     moveTarget.DesiredSpeed = 0.0f;
                 }
 
-                PathDoneSignal.SetComponentEnabled(entity, true);
+                pathDone.ValueRW = true;
             }
         }
     }

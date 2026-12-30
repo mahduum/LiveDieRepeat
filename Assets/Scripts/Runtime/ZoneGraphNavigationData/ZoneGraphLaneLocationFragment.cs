@@ -7,24 +7,6 @@ using Unity.Mathematics;
 
 namespace Runtime.ZoneGraphNavigationData
 {
-    // TODO: translate tags for lanes too
-    // Shared Component for FMassZoneGraphNavigationParameters
-    // public struct FMassZoneGraphNavigationParameters : ISharedComponentData
-    // {
-    //     // Replace Unreal's FZoneGraphTagFilter with a Unity equivalent (custom type)
-    //     public ZoneGraphTagFilter LaneFilter;  // Assuming you have a corresponding type for this in Unity
-    //
-    //     // Query radius when trying to find the nearest lane
-    //     public float QueryRadius;
-    //
-    //     // Constructor to initialize values
-    //     public FMassZoneGraphNavigationParameters(ZoneGraphTagFilter laneFilter, float queryRadius)
-    //     {
-    //         LaneFilter = laneFilter;
-    //         QueryRadius = queryRadius;
-    //     }
-    // }
-
     /* Agent component: per agent navigation settings, baked from ZoneGraphAgentAuthoring. */
     public struct ZoneGraphAgentSettings : IComponentData
     {
@@ -46,19 +28,6 @@ namespace Runtime.ZoneGraphNavigationData
         public Unity.Mathematics.Random Value;
     }
 
-    /* Agent component: the last short path request (what the agent wants to do on its current lane).
-       Kept so the request can be re-issued when the cached lane changes. */
-    public struct FMassZoneGraphPathRequestFragment : IComponentData
-    {
-        // Short path request handle to current lane
-        public ZoneGraphShortPathRequest PathRequest;
-
-        public FMassZoneGraphPathRequestFragment(ZoneGraphShortPathRequest pathRequest)
-        {
-            PathRequest = pathRequest;
-        }
-    }
-    
     /* Agent component: where the agent is on the zone graph (lane + distance along it). Written by the path follow
        system as the agent advances; a change of LaneHandle is what triggers CurrentLaneChangedSignal. */
     public struct ZoneGraphLaneLocationFragment : IComponentData
@@ -92,8 +61,6 @@ namespace Runtime.ZoneGraphNavigationData
         public float3 Direction;
     }
     
-    //todo cached lane and functions
-
     /* Agent component: a small local copy (max 5 points) of the part of the current lane around the agent, so that
        steering does not have to read the big storage blob every frame (port of FMassZoneGraphCachedLaneFragment).
        Rebuilt by CacheLaneData only when the requested distance range leaves the cached range. */
