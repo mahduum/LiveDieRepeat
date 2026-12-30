@@ -7,21 +7,28 @@ using Unity.Mathematics;
 
 namespace PlayerTools
 {
-    /* Finds the lines to paint in a junction. Lines between lanes go on from one side to the opposite one where a lane leads to exactly one lane there, and that lane is
-       reached by no other from this side. The edge of the road is painted where no other lane of the junction covers it, so it is open where a side road begins. */
+    /* Finds the lines to paint in a junction. Lines between lanes go on from one side to the opposite one where two lanes are neighbours on both sides; where lanes merge or
+       split there are none between them. The edge of the road is painted where no other lane of the junction covers it, so it is open where a side road begins. */
     public static class ZoneJunctionLines
     {
-        /* A part of one edge of a lane, in distances along the lane. */
+        /* A line along a part of a lane, From and To are distances along it. */
         public struct Line
         {
             public int Lane;
-            public bool IsRight;
             public float From, To;
+            /* Metres to the right of the middle of the lane, where the lane starts and where it ends: they differ if the next road has lanes of another width. */
+            public float SideAtStart, SideAtEnd;
+        }
+
+        private struct Entry
+        {
+            public ushort Id;
+            public int Arm;
         }
 
         private struct Arm
         {
-            public ushort Entry;
+            public float3 Position;
             /* Into the junction. */
             public float3 Forward;
             /* Index of the arm on the opposite side, or -1. */
@@ -31,12 +38,12 @@ namespace PlayerTools
         private struct Lane
         {
             public int From, To;
-            public bool GoesAcross, IsOneToOne;
+            public bool GoesAcross;
             /* Of its whole surface. */
             public float3 Min, Max;
         }
 
-        private const float SamePlace = 0.05f, SameDirection = 0.01f, StepLength = 0.5f, ProbeDistance = 0.1f;
+        private const float SamePlace = 0.05f, SameDirection = 0.01f, SameEdge = 0.25f, StepLength = 0.5f, ProbeDistance = 0.04f;
         /* More than 45 degrees is a turn. */
         private const float MinAcrossCos = 0.7071f;
 
@@ -45,7 +52,7 @@ namespace PlayerTools
             => new FindJob { Graph = (ZoneGraphStorage*)UnsafeUtility.AddressOf(ref graph), ZoneIndex = zoneIndex, Lines = lines }.Run();
 
         /* A job only for the sake of Burst: the preview of a new road looks for its lines in every frame. */
-        [BurstCompile]
+        [BurstCompile(OptimizeFor = OptimizeFor.Performance)]
         private unsafe struct FindJob : IJob
         {
             [NativeDisableUnsafePtrRestriction] public ZoneGraphStorage* Graph;
@@ -53,18 +60,20 @@ namespace PlayerTools
             public NativeList<Line> Lines;
 
             // made in the job, so they are still empty when it starts
+            [NativeDisableContainerSafetyRestriction] private NativeList<Entry> _entries;
             [NativeDisableContainerSafetyRestriction] private NativeList<Arm> _arms;
             [NativeDisableContainerSafetyRestriction] private NativeList<Lane> _lanes;
 
             public void Execute()
             {
+                _entries = new NativeList<Entry>(8, Allocator.Temp);
                 _arms = new NativeList<Arm>(8, Allocator.Temp);
                 _lanes = new NativeList<Lane>(32, Allocator.Temp);
                 ref var graph = ref *Graph;
                 var zone = graph.Zones[ZoneIndex];
                 CollectArmsAndLanes(ref graph, zone);
                 FindOppositeArms();
-                FindOneToOneLanes(ref graph, zone.LanesBegin);
+                FindLanesGoingAcross();
                 for (int i = 0; i < _lanes.Length; i++)
                 {
                     AddEdge(ref graph, zone.LanesBegin, i, false);
@@ -80,7 +89,8 @@ namespace PlayerTools
                     var key = graph.LaneKeys[i];
                     var lane = new Lane
                     {
-                        From = GetArm(key.StartEntry, graph.LaneTangentVectors[data.PointsBegin]), To = GetArm(key.EndEntry, -graph.LaneTangentVectors[data.PointsEnd - 1]),
+                        From = GetArm(key.StartEntry, graph.LanePoints[data.PointsBegin], graph.LaneTangentVectors[data.PointsBegin], zone.IsHandDrawn),
+                        To = GetArm(key.EndEntry, graph.LanePoints[data.PointsEnd - 1], -graph.LaneTangentVectors[data.PointsEnd - 1], zone.IsHandDrawn),
                         Min = float.MaxValue, Max = float.MinValue,
                     };
                     for (int k = data.PointsBegin; k < data.PointsEnd; k++)
@@ -92,14 +102,18 @@ namespace PlayerTools
                 }
             }
 
-            private int GetArm(ushort entry, float3 forward)
+            /* In hand-drawn junctions every path has its own entries, also if several begin at the same place. */
+            private int GetArm(ushort entry, float3 position, float3 forward, bool isHandDrawn)
             {
-                for (int i = 0; i < _arms.Length; i++)
+                foreach (var known in _entries)
                 {
-                    if (_arms[i].Entry == entry) return i;
+                    if (known.Id == entry) return known.Arm;
                 }
-                _arms.Add(new Arm { Entry = entry, Forward = forward, Opposite = -1 });
-                return _arms.Length - 1;
+                int arm = 0;
+                while (arm < _arms.Length && !(isHandDrawn && math.distancesq(position, _arms[arm].Position) < SamePlace * SamePlace && math.dot(forward, _arms[arm].Forward) > 1f - SameDirection)) arm++;
+                if (arm == _arms.Length) _arms.Add(new Arm { Position = position, Forward = forward, Opposite = -1 });
+                _entries.Add(new Entry { Id = entry, Arm = arm });
+                return arm;
             }
 
             /* Two arms are opposite if each is the straightest way on from the other. With only two arms there is no other way, whatever the angle. */
@@ -122,85 +136,119 @@ namespace PlayerTools
                 }
             }
 
-            private void FindOneToOneLanes(ref ZoneGraphStorage graph, int lanesBegin)
+            private void FindLanesGoingAcross()
             {
                 for (int i = 0; i < _lanes.Length; i++)
                 {
                     var lane = _lanes[i];
                     lane.GoesAcross = _arms[lane.From].Opposite == lane.To && _arms[lane.To].Opposite == lane.From;
-                    lane.IsOneToOne = lane.GoesAcross;
-                    var data = graph.Lanes[lanesBegin + i];
-                    for (int k = 0; k < _lanes.Length && lane.IsOneToOne; k++)
-                    {
-                        if (k == i || _lanes[k].From != lane.From || _lanes[k].To != lane.To) continue;
-                        var other = graph.Lanes[lanesBegin + k];
-                        lane.IsOneToOne = !IsSamePlace(graph.LanePoints[data.PointsBegin], graph.LanePoints[other.PointsBegin])
-                            && !IsSamePlace(graph.LanePoints[data.PointsEnd - 1], graph.LanePoints[other.PointsEnd - 1]);
-                    }
                     _lanes[i] = lane;
                 }
             }
 
-            private static bool IsSamePlace(float3 a, float3 b) => math.distancesq(a, b) < SamePlace * SamePlace;
-
             private void AddEdge(ref ZoneGraphStorage graph, int lanesBegin, int index, bool isRight)
             {
-                int laneIndex = lanesBegin + index;
-                var data = graph.Lanes[laneIndex];
-                float length = graph.LanePointProgressions[data.PointsEnd - 1];
-                if (_lanes[index].IsOneToOne && IsBetweenLanes(ref graph, lanesBegin, index, isRight))
+                var data = graph.Lanes[lanesBegin + index];
+                float side = data.Width * (isRight ? 0.5f : -0.5f);
+                var line = new Line { Lane = lanesBegin + index, To = graph.LanePointProgressions[data.PointsEnd - 1], SideAtStart = side, SideAtEnd = side };
+                int neighbour = _lanes[index].GoesAcross ? FindNeighbour(ref graph, lanesBegin, index, isRight, ref line) : -1;
+                if (neighbour < 0)
                 {
-                    Lines.Add(new Line { Lane = laneIndex, IsRight = isRight, From = 0f, To = length });
+                    AddUncoveredParts(ref graph, lanesBegin, line, index, -1, isRight ? ProbeDistance : -ProbeDistance);
                     return;
                 }
-
-                int steps = math.max(1, (int)math.ceil(length / StepLength));
-                float side = (data.Width * 0.5f + ProbeDistance) * (isRight ? 1f : -1f), step = length / steps;
-                int point = data.PointsBegin, first = -1;
-                for (int i = 0; i <= steps; i++)
-                {
-                    if (i < steps)
-                    {
-                        GetPlace(ref graph, data, (i + 0.5f) * step, ref point, out var centre, out var right, out _);
-                        if (!IsCovered(ref graph, lanesBegin, index, centre + right * side))
-                        {
-                            if (first < 0) first = i;
-                            continue;
-                        }
-                    }
-                    if (first >= 0) Lines.Add(new Line { Lane = laneIndex, IsRight = isRight, From = first * step, To = i * step });
-                    first = -1;
-                }
+                if (neighbour < index) return; // the neighbour has added it
+                // Nobody turns across the line between lanes for different traffic, such as a pavement, except at the side roads.
+                if (ZoneShapeUtilities.AreLaneTagsCompatible(graph.LaneOwnTags[lanesBegin + index], graph.LaneOwnTags[lanesBegin + neighbour], graph.LaneConnectionMask)) Lines.Add(line);
+                else AddUncoveredParts(ref graph, lanesBegin, line, index, neighbour, 0f);
             }
 
-            /* Whether another lane that goes across begins or ends beside this edge. */
-            private bool IsBetweenLanes(ref ZoneGraphStorage graph, int lanesBegin, int index, bool isRight)
+            /* The lane beside this edge on both sides of the junction, or -1. Sets where the line between them runs. */
+            private int FindNeighbour(ref ZoneGraphStorage graph, int lanesBegin, int index, bool isRight, ref Line line)
             {
-                var lane = _lanes[index];
                 var data = graph.Lanes[lanesBegin + index];
-                float3 start = GetEdge(ref graph, data, data.PointsBegin, isRight), end = GetEdge(ref graph, data, data.PointsEnd - 1, isRight);
+                int first = data.PointsBegin, last = data.PointsEnd - 1;
+                float3 start = GetEdge(ref graph, data, first, isRight), end = GetEdge(ref graph, data, last, isRight);
                 for (int i = 0; i < _lanes.Length; i++)
                 {
-                    var other = _lanes[i];
-                    if (i == index || !other.GoesAcross || other.From != lane.From && other.From != lane.To) continue;
-                    var otherData = graph.Lanes[lanesBegin + i];
-                    for (int k = 0; k < 2; k++)
+                    if (i == index || !_lanes[i].GoesAcross) continue;
+                    var other = graph.Lanes[lanesBegin + i];
+                    int otherFirst = other.PointsBegin, otherLast = other.PointsEnd - 1;
+                    // A lane keeps the width it starts with, so at its end the edge can be beside that of the next lane.
+                    float reach = math.min(data.Width, other.Width) * SameEdge, reachSq = reach * reach;
+                    float3 otherStart = GetEdge(ref graph, other, otherFirst, !isRight), otherEnd = GetEdge(ref graph, other, otherLast, !isRight);
+                    if (math.distancesq(start, otherStart) < reachSq && math.distancesq(end, otherEnd) < reachSq)
                     {
-                        float3 otherStart = GetEdge(ref graph, otherData, otherData.PointsBegin, k == 0), otherEnd = GetEdge(ref graph, otherData, otherData.PointsEnd - 1, k == 0);
-                        if (IsSamePlace(start, otherStart) || IsSamePlace(start, otherEnd) || IsSamePlace(end, otherStart) || IsSamePlace(end, otherEnd)) return true;
+                        line.SideAtStart = GetSide(ref graph, first, (start + otherStart) * 0.5f);
+                        line.SideAtEnd = GetSide(ref graph, last, (end + otherEnd) * 0.5f);
+                        return i;
+                    }
+                    otherStart = GetEdge(ref graph, other, otherFirst, isRight);
+                    otherEnd = GetEdge(ref graph, other, otherLast, isRight);
+                    if (math.distancesq(start, otherEnd) < reachSq && math.distancesq(end, otherStart) < reachSq)
+                    {
+                        line.SideAtStart = GetSide(ref graph, first, start);
+                        line.SideAtEnd = GetSide(ref graph, last, otherStart); // where the other one starts, its own edge is the exact one
+                        return i;
                     }
                 }
-                return false;
+                return -1;
+            }
+
+            private static float GetSide(ref ZoneGraphStorage graph, int point, float3 place)
+                => math.dot(place - graph.LanePoints[point], GetRight(graph.LaneUpVectors[point], graph.LaneTangentVectors[point]));
+
+            /* `probe`: how far to the right of the line to look. */
+            private void AddUncoveredParts(ref ZoneGraphStorage graph, int lanesBegin, in Line whole, int index, int neighbour, float probe)
+            {
+                int steps = math.max(1, (int)math.ceil(whole.To / StepLength));
+                float step = whole.To / steps, from = 0f;
+                bool wasOpen = false;
+                for (int i = 0; i < steps; i++)
+                {
+                    float distance = (i + 0.5f) * step;
+                    bool isOpen = IsUncovered(ref graph, lanesBegin, whole, index, neighbour, probe, distance);
+                    if (i == 0) wasOpen = isOpen;
+                    if (isOpen == wasOpen) continue;
+                    float before = distance - step, after = distance;
+                    for (int k = 0; k < 4; k++) // to 3 cm
+                    {
+                        float middle = (before + after) * 0.5f;
+                        if (IsUncovered(ref graph, lanesBegin, whole, index, neighbour, probe, middle) == wasOpen) before = middle; else after = middle;
+                    }
+                    if (wasOpen) AddPart(whole, from, after);
+                    from = after;
+                    wasOpen = isOpen;
+                }
+                if (wasOpen) AddPart(whole, from, whole.To);
+            }
+
+            private void AddPart(Line line, float from, float to)
+            {
+                line.From = from;
+                line.To = to;
+                Lines.Add(line);
+            }
+
+            private bool IsUncovered(ref ZoneGraphStorage graph, int lanesBegin, in Line line, int index, int neighbour, float probe, float distance)
+            {
+                var data = graph.Lanes[line.Lane];
+                int point = data.PointsBegin;
+                GetPlace(ref graph, data, distance, ref point, out var centre, out var right, out _);
+                return !IsCovered(ref graph, lanesBegin, index, neighbour, centre + right * (GetSideAt(ref graph, line, distance) + probe));
             }
 
             private static float3 GetEdge(ref ZoneGraphStorage graph, in ZoneLaneData lane, int point, bool isRight)
                 => graph.LanePoints[point] + GetRight(graph.LaneUpVectors[point], graph.LaneTangentVectors[point]) * (lane.Width * (isRight ? 0.5f : -0.5f));
 
-            private bool IsCovered(ref ZoneGraphStorage graph, int lanesBegin, int except, float3 place)
+            private bool IsCovered(ref ZoneGraphStorage graph, int lanesBegin, int index, int neighbour, float3 place)
             {
                 for (int i = 0; i < _lanes.Length; i++)
                 {
-                    if (i == except || math.any(place < _lanes[i].Min) || math.any(place > _lanes[i].Max)) continue;
+                    if (i == index || i == neighbour) continue;
+                    // beside a line between lanes only the lanes that turn off count
+                    if (neighbour >= 0 && _lanes[i].GoesAcross && (_lanes[i].From == _lanes[index].From || _lanes[i].From == _lanes[index].To)) continue;
+                    if (math.any(place < _lanes[i].Min) || math.any(place > _lanes[i].Max)) continue;
                     var data = graph.Lanes[lanesBegin + i];
                     float reachSq = data.Width * data.Width * 0.25f;
                     for (int k = data.PointsBegin; k < data.PointsEnd - 1; k++)
@@ -211,6 +259,12 @@ namespace PlayerTools
                 }
                 return false;
             }
+        }
+
+        public static float GetSideAt(ref ZoneGraphStorage graph, in Line line, float distance)
+        {
+            float length = graph.LanePointProgressions[graph.Lanes[line.Lane].PointsEnd - 1];
+            return length > 0f ? math.lerp(line.SideAtStart, line.SideAtEnd, distance / length) : line.SideAtStart;
         }
 
         /* `point`: where to begin to search, a point of the lane at or before the distance; moves on with it. */

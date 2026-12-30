@@ -54,21 +54,21 @@ namespace PlayerTools
             foreach (var line in lines)
             {
                 var lane = graph.Lanes[line.Lane];
-                float centre = lane.Width * (line.IsRight ? 0.5f : -0.5f);
                 int point = lane.PointsBegin;
-                AddLinePoint(ref graph, lane, line.From, centre, height, ref point, false);
+                AddLinePoint(ref graph, lane, line, line.From, height, ref point, false);
                 for (int i = lane.PointsBegin; i < lane.PointsEnd; i++)
                 {
                     float distance = graph.LanePointProgressions[i];
-                    if (distance > line.From && distance < line.To) AddLinePoint(ref graph, lane, distance, centre, height, ref point, true);
+                    if (distance > line.From && distance < line.To) AddLinePoint(ref graph, lane, line, distance, height, ref point, true);
                 }
-                AddLinePoint(ref graph, lane, line.To, centre, height, ref point, true);
+                AddLinePoint(ref graph, lane, line, line.To, height, ref point, true);
             }
         }
 
-        private static void AddLinePoint(ref ZoneGraphStorage graph, in ZoneLaneData lane, float distance, float side, float height, ref int point, bool joinToLast)
+        private static void AddLinePoint(ref ZoneGraphStorage graph, in ZoneLaneData lane, in ZoneJunctionLines.Line line, float distance, float height, ref int point, bool joinToLast)
         {
             ZoneJunctionLines.GetPlace(ref graph, lane, distance, ref point, out var centre, out var right, out var up);
+            float side = ZoneJunctionLines.GetSideAt(ref graph, line, distance);
             AddPair(centre + up * height, right, side - LineWidth * 0.5f, side + LineWidth * 0.5f, joinToLast, s_lines);
         }
 

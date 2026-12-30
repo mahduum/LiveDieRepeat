@@ -59,15 +59,23 @@ namespace ZoneGraphTests
             PaintLines();
         }
 
-        private void PaintLines()
+        private void PaintLines() => PaintLines(ref _game.Graph.Value);
+
+        private void PaintLines(ref ZoneGraphStorage graph)
         {
             var mesh = new Mesh();
-            ZoneGraphMesh.Fill(mesh, ref _game.Graph.Value, null, 0f);
+            ZoneGraphMesh.Fill(mesh, ref graph, null, 0f);
             Vector3[] points = mesh.vertices;
             int[] triangles = mesh.GetTriangles(1);
             Object.DestroyImmediate(mesh);
             _lines.Clear();
-            for (int i = 0; i < triangles.Length; i += 3) _lines.Add((Flat(points[triangles[i]]), Flat(points[triangles[i + 1]]), Flat(points[triangles[i + 2]])));
+            for (int i = 0; i < triangles.Length; i += 3)
+            {
+                Vector3 a = points[triangles[i]], b = points[triangles[i + 1]], c = points[triangles[i + 2]];
+                Assert.That(Vector3.Cross(b - a, c - a).y, Is.GreaterThan(-1e-4f), "visible from above");
+                Assert.That(math.min(a.y, math.min(b.y, c.y)), Is.GreaterThan(0.01f), "above the surface");
+                _lines.Add((Flat(a), Flat(b), Flat(c)));
+            }
         }
 
         private bool HasLine(float x, float z)
@@ -145,18 +153,122 @@ namespace ZoneGraphTests
         }
 
         [Test]
+        public void WideRoad_GoesOnAsANarrowOne_WithTheLineBetweenDirections()
+        {
+            AddRoad(Wide, At(-60, 0), At(0, 0));
+            _game.Build();
+            Draw(TwoWay, At(0, 0), At(60, 0));
+            AssertLine(At(-50, 0), At(50, 0), true);
+            foreach (float x in new[] { -5f, 0.1f, 5f }) Assert.That(CountLines(x, -8f, 8f, false), Is.EqualTo(3), $"both edges and the middle at x = {x}");
+        }
+
+        [Test]
+        public void SideRoad_HasRoundCorners()
+        {
+            AddRoad(TwoWay, At(-60, 0), At(60, 0));
+            _game.Build();
+            Draw(TwoWay, At(0, -1), At(0, -60));
+            for (float z = -3.2f; z > -10f; z -= 0.25f) // further away are arrows
+            {
+                Assert.That(CountLines(z, -15f, -0.2f, true), Is.EqualTo(1), $"left corner at z = {z}");
+                Assert.That(CountLines(z, 0.2f, 15f, true), Is.EqualTo(1), $"right corner at z = {z}");
+            }
+        }
+
+        [Test]
+        public void OtherLaneWidths_AreMetExactly([Values] bool isOneWay)
+        {
+            var narrow = isOneWay ? new[] { Lane(ZoneLaneDirection.Forward, 1), Lane(ZoneLaneDirection.Forward, 2) } : TwoWay;
+            var broad = (ZoneLaneDesc[])narrow.Clone();
+            for (int i = 0; i < broad.Length; i++) broad[i]._width = 3.5f;
+            PaintJunction(Entry(0, At(-6, 0), At(1, 0), narrow), Entry(1, At(6, 0), At(-1, 0), Turned(broad)));
+            AssertLine(At(-6, 0), At(6, 0), true);
+            foreach (float x in new[] { -5.5f, -3f, 0f, 3f, 5.5f }) Assert.That(CountLines(x, -1f, 1f, false), Is.EqualTo(1), $"one line at x = {x}");
+        }
+
+        [Test]
+        public void Pavement_IsOpenAtTheSideRoad()
+        {
+            var street = new[] { Pavement(ZoneLaneDirection.Forward, 1), Lane(ZoneLaneDirection.Forward, 2), Lane(ZoneLaneDirection.Backward, 3), Pavement(ZoneLaneDirection.Backward, 4) };
+            PaintJunction(Entry(0, At(-10, 0), At(1, 0), street), Entry(1, At(10, 0), At(-1, 0), street), Entry(2, At(0, -10), At(0, 1), TwoWay));
+            AssertLine(At(-10, 0), At(10, 0), true);
+            AssertLine(At(-10, 3), At(10, 3), true); // the side without the road
+            AssertLine(At(-0.8f, -3), At(0.8f, -3), false);
+        }
+
+        [Test]
+        public void HandDrawnPaths_SideBySide([Values] bool isOpposite)
+        {
+            var paths = new[] { ZoneGraphTestBuilder.Polyline(At(-10, 1.5f), At(10, 1.5f)), isOpposite ? ZoneGraphTestBuilder.Polyline(At(10, -1.5f), At(-10, -1.5f)) : ZoneGraphTestBuilder.Polyline(At(-10, -1.5f), At(10, -1.5f)) };
+            PaintPaths(new[] { Lane(ZoneLaneDirection.Forward, 1) }, paths);
+            foreach (float z in new[] { -3f, 0f, 3f }) AssertLine(At(-9.9f, z), At(9.9f, z), true);
+        }
+
+        [Test]
+        public void HandDrawnPaths_ThatPart_HaveOnlyTheLinesOfTheStraightOne()
+        {
+            PaintPaths(TwoWay, ZoneGraphTestBuilder.Polyline(At(0, 0), At(30, 0)), ZoneGraphTestBuilder.Polyline(At(0, 0), At(5, 0), At(30, -14)));
+            AssertLine(At(0, 0), At(30, 0), true);
+            AssertLine(At(12f, -3.92f), At(20f, -8.4f), false); // the middle of the other one
+        }
+
+        [Test]
         public void Fork_HasNoLinesBetweenItsLanes()
         {
             // both ways on are equally straight, so neither is the opposite side
-            var junction = _game.Entities.CreateEntity(typeof(ZoneRoad), typeof(ZoneRoadPoint), typeof(ZoneJunctionEntry));
-            _game.Entities.SetComponentData(junction, new ZoneRoad { Id = 1UL << 63 | 1, Type = ZoneShapeType.Junction });
-            var entries = _game.Entities.GetBuffer<ZoneJunctionEntry>(junction);
-            var arms = new[] { (At(0, -10), At(0, 1)), (At(-6, 10), math.normalize(At(0.5f, -1))), (At(6, 10), math.normalize(At(-0.5f, -1))) };
-            foreach (var (position, forward) in arms) entries.Add(new ZoneJunctionEntry { Id = (ushort)entries.Length, Position = position, Forward = forward, Up = math.up(), Profile = _game.Profiles.GetProfile(TwoWay) });
-            _game.Build();
-            PaintLines();
-            Assert.IsNotEmpty(_lines);
-            AssertLine(At(0, -9), At(0, -5), false);
+            var arms = new[] { (At(0, -10), At(0, 1)), (At(-6, 10), At(0.5f, -1)), (At(6, 10), At(-0.5f, -1)) };
+            foreach (var order in new[] { new[] { 0, 1, 2 }, new[] { 1, 0, 2 }, new[] { 2, 1, 0 } })
+            {
+                var entries = new ZoneJunctionEntry[3];
+                for (int i = 0; i < 3; i++) entries[i] = Entry((ushort)i, arms[order[i]].Item1, arms[order[i]].Item2, TwoWay);
+                PaintJunction(entries);
+                Assert.IsNotEmpty(_lines);
+                AssertLine(At(0, -9), At(0, -5), false);
+            }
+        }
+
+        private static ZoneLaneDesc Pavement(ZoneLaneDirection direction, ushort id) => new ZoneLaneDesc { _width = 2f, _direction = direction, _id = id, _tags = new ZoneGraphTagMask(2) };
+
+        /* The lanes as seen from the other end of the road. */
+        private static ZoneLaneDesc[] Turned(ZoneLaneDesc[] lanes)
+        {
+            var turned = (ZoneLaneDesc[])lanes.Clone();
+            System.Array.Reverse(turned);
+            for (int i = 0; i < turned.Length; i++) turned[i]._direction = turned[i]._direction == ZoneLaneDirection.Forward ? ZoneLaneDirection.Backward : ZoneLaneDirection.Forward;
+            return turned;
+        }
+
+        private ZoneJunctionEntry Entry(ushort id, float3 position, float3 forward, ZoneLaneDesc[] lanes)
+            => new ZoneJunctionEntry { Id = id, Position = position, Forward = math.normalize(forward), Up = math.up(), Profile = _game.Profiles.GetProfile(lanes) };
+
+        private void PaintJunction(params ZoneJunctionEntry[] entries)
+        {
+            using var builder = new ZoneGraphTestBuilder();
+            builder.AddJunction(0, entries);
+            using var graph = builder.Build();
+            PaintLines(ref graph.Value);
+        }
+
+        private void PaintPaths(ZoneLaneDesc[] lanes, params ZoneRoadPoint[][] paths)
+        {
+            using var builder = new ZoneGraphTestBuilder();
+            builder.AddJunction(lanes, paths);
+            using var graph = builder.Build();
+            PaintLines(ref graph.Value);
+        }
+
+        /* How many lines one meets going from one side to the other, along x at one z or the other way round. */
+        private int CountLines(float at, float from, float to, bool alongX)
+        {
+            int count = 0;
+            bool wasLine = false;
+            for (float t = from; t <= to; t += 0.03f)
+            {
+                bool isLine = alongX ? HasLine(t, at) : HasLine(at, t);
+                if (isLine && !wasLine) count++;
+                wasLine = isLine;
+            }
+            return count;
         }
     }
 }
