@@ -41,8 +41,10 @@ namespace Runtime.CoreSystems
     {
     }
 
-    /* All signal receivers update here, at the very beginning of the simulation. */
+    /* All signal receivers update here, early in the simulation, right after the fixed steps: physics would otherwise wait for their jobs on the main thread in
+       frames with several steps. A signal that is raised in a fixed step is therefore received in the same frame. */
     [UpdateInGroup(typeof(SimulationSystemGroup), OrderFirst = true)]
+    [UpdateAfter(typeof(FixedStepSimulationSystemGroup))]
     public partial class SignalReceiverSystemGroup : ComponentSystemGroup
     {
     }

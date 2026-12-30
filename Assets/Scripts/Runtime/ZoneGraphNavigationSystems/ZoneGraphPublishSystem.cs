@@ -16,7 +16,7 @@ namespace Runtime.ZoneGraphNavigationSystems
     [WorldSystemFilter(WorldSystemFilterFlags.Default | WorldSystemFilterFlags.Editor)]
     [UpdateInGroup(typeof(SimulationSystemGroup), OrderFirst = true)]
     [UpdateAfter(typeof(BeginSimulationEntityCommandBufferSystem))]
-    [UpdateBefore(typeof(FixedStepSimulationSystemGroup))]
+    [UpdateBefore(typeof(FixedStepSimulationSystemGroup))] // fixed steps see the new graph; physics waits for the repair of the agents if there are several steps in this frame
     [UpdateBefore(typeof(SignalReceiverSystemGroup))]
     [BurstCompile]
     public partial struct ZoneGraphPublishSystem : ISystem

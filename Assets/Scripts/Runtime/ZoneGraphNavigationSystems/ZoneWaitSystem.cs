@@ -25,7 +25,7 @@ namespace Runtime.ZoneGraphNavigationSystems
         {
             state.RequireForUpdate<ZoneGraphDataSource>();
             _waiting = SystemAPI.QueryBuilder().WithAll<ZoneWaiting>().Build();
-            state.RequireForUpdate(_waiting); // only agents that wait
+            state.RequireForUpdate(_waiting); // agents that can wait: whether one does is not looked at, that would mean waiting for jobs
         }
 
         [BurstCompile]

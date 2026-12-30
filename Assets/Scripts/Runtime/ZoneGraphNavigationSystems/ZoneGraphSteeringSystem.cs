@@ -1,7 +1,9 @@
 using Runtime.ZoneGraphData;
 using Runtime.ZoneGraphNavigationData;
 using Unity.Burst;
+using Unity.Burst.Intrinsics;
 using Unity.Collections;
+using Unity.Collections.LowLevel.Unsafe;
 using Unity.Entities;
 using Unity.Jobs;
 using Unity.Mathematics;
@@ -15,6 +17,7 @@ namespace Runtime.ZoneGraphNavigationSystems
        Differences to Unreal: the 6 nearest obstacles count, not 6 out of the first 24 that are found; others on a bridge above are ignored; an agent that heads straight for another one passes
        it on the right instead of stopping; the way round an obstacle that does not give way is always known (GetWayRound); an agent that has reached its place brakes instead of drifting through it. */
     [UpdateAfter(typeof(ZoneGraphPathFollowSystem))]
+    [UpdateBefore(typeof(ZoneGraphAgentMoveSystem))] // it moves the other agents, which must still be where they were
     [UpdateBefore(typeof(TransformSystemGroup))]
     [BurstCompile]
     public partial struct ZoneGraphSteeringSystem : ISystem
@@ -37,24 +40,31 @@ namespace Runtime.ZoneGraphNavigationSystems
         [BurstCompile]
         public void OnUpdate(ref SystemState state)
         {
+            // Every place in these arrays is written only because the queries have no enableable components.
             int agentCount = _agents.CalculateEntityCountWithoutFiltering();
             var neighbours = CollectionHelper.CreateNativeArray<Neighbour>(agentCount + _obstacles.CalculateEntityCountWithoutFiltering(), state.WorldUpdateAllocator, NativeArrayOptions.UninitializedMemory);
             var sorted = CollectionHelper.CreateNativeArray<Neighbour>(neighbours.Length, state.WorldUpdateAllocator, NativeArrayOptions.UninitializedMemory);
+            var buckets = CollectionHelper.CreateNativeArray<int>(neighbours.Length, state.WorldUpdateAllocator, NativeArrayOptions.UninitializedMemory);
+            var order = CollectionHelper.CreateNativeArray<int>(neighbours.Length, state.WorldUpdateAllocator, NativeArrayOptions.UninitializedMemory);
             var cells = CollectionHelper.CreateNativeArray<int>(math.ceilpow2(math.max(16, neighbours.Length)) + 1, state.WorldUpdateAllocator);
 
             var collectAgents = new CollectAgentsJob
             {
-                Neighbours = neighbours.GetSubArray(0, agentCount),
-                Motions = SystemAPI.GetComponentLookup<ZoneAgentMotion>(true), Standings = SystemAPI.GetComponentLookup<ZoneAgentStanding>(true),
+                Neighbours = neighbours.GetSubArray(0, agentCount), Buckets = buckets.GetSubArray(0, agentCount), CellsLength = cells.Length,
+                MotionHandle = SystemAPI.GetComponentTypeHandle<ZoneAgentMotion>(true), StandingHandle = SystemAPI.GetComponentTypeHandle<ZoneAgentStanding>(true),
             }.ScheduleParallel(_agents, state.Dependency);
-            var collectObstacles = new CollectObstaclesJob { Neighbours = neighbours.GetSubArray(agentCount, neighbours.Length - agentCount) }.ScheduleParallel(_obstacles, collectAgents); // not at once: both write parts of one array
-            var sort = new SortJob { Neighbours = neighbours, Sorted = sorted, Cells = cells }.Schedule(collectObstacles);
+            var collectObstacles = new CollectObstaclesJob
+            {
+                Neighbours = neighbours.GetSubArray(agentCount, neighbours.Length - agentCount), Buckets = buckets.GetSubArray(agentCount, neighbours.Length - agentCount), CellsLength = cells.Length,
+            }.ScheduleParallel(_obstacles, collectAgents); // not at once: both write parts of the same arrays
+            var sort = new SortJob { Buckets = buckets, Order = order, Cells = cells }.Schedule(collectObstacles);
+            var copy = new CopyJob { Neighbours = neighbours, Order = order, Sorted = sorted }.ScheduleParallel(neighbours.Length, CopyJob.BatchSize, sort);
             state.Dependency = new SteerJob
             {
                 Neighbours = sorted, Cells = cells, Time = SystemAPI.Time.ElapsedTime,
                 // Unreal: long frames must not make the forces explode
                 DeltaTime = math.min(0.1f, SystemAPI.Time.DeltaTime),
-            }.ScheduleParallel(sort);
+            }.ScheduleParallel(copy);
         }
 
         /* An agent or obstacle, as the others see it. */
@@ -71,14 +81,29 @@ namespace Runtime.ZoneGraphNavigationSystems
         private static int2 GetCell(float2 position) => (int2)math.floor(position / CellSize);
         private static int GetBucket(int2 cell, int cellsLength) => (cell.x * 73856093 ^ cell.y * 19349663) & (cellsLength - 2);
 
+        /* Not all agents steer. Whether they do is the same for a whole chunk. */
         [BurstCompile]
-        private partial struct CollectAgentsJob : IJobEntity
+        private partial struct CollectAgentsJob : IJobEntity, IJobEntityChunkBeginEnd
         {
             [NativeDisableParallelForRestriction] public NativeArray<Neighbour> Neighbours; // every entity has its own index
-            [ReadOnly] public ComponentLookup<ZoneAgentMotion> Motions;
-            [ReadOnly] public ComponentLookup<ZoneAgentStanding> Standings;
+            [NativeDisableParallelForRestriction, WriteOnly] public NativeArray<int> Buckets;
+            public int CellsLength;
+            [ReadOnly] public ComponentTypeHandle<ZoneAgentMotion> MotionHandle;
+            [ReadOnly] public ComponentTypeHandle<ZoneAgentStanding> StandingHandle;
+            // Of the current chunk, empty if it does not have them. Without a value when the job is scheduled, which the safety system would reject.
+            [NativeDisableContainerSafetyRestriction] private NativeArray<ZoneAgentMotion> _motions;
+            [NativeDisableContainerSafetyRestriction] private NativeArray<ZoneAgentStanding> _standings;
 
-            private void Execute(Entity entity, [EntityIndexInQuery] int index, in MoveTarget target, in ZoneGraphAgentSettings settings, in LocalTransform transform)
+            public bool OnChunkBegin(in ArchetypeChunk chunk, int unfilteredChunkIndex, bool useEnabledMask, in v128 chunkEnabledMask)
+            {
+                _motions = chunk.GetNativeArray(ref MotionHandle);
+                _standings = chunk.GetNativeArray(ref StandingHandle);
+                return true;
+            }
+
+            public void OnChunkEnd(in ArchetypeChunk chunk, int unfilteredChunkIndex, bool useEnabledMask, in v128 chunkEnabledMask, bool chunkWasExecuted) { }
+
+            private void Execute(Entity entity, [EntityIndexInQuery] int index, [EntityIndexInChunk] int indexInChunk, in MoveTarget target, in ZoneGraphAgentSettings settings, in LocalTransform transform)
             {
                 bool isMoving = target.CurrentActionID != 0 && target.CurrentAction == MovementAction.Move;
                 var neighbour = new Neighbour
@@ -86,11 +111,12 @@ namespace Runtime.ZoneGraphNavigationSystems
                     Entity = entity, Position = transform.Position, Radius = settings.AgentRadius, IsMoving = isMoving,
                     Forward = math.normalizesafe(math.forward(transform.Rotation).xz),
                 };
-                if (Motions.TryGetComponent(entity, out var motion))
+                if (_motions.Length > 0)
                 {
                     neighbour.CanAvoid = true;
-                    neighbour.Velocity = motion.Velocity.xz;
-                    if (!isMoving && Standings.TryGetComponent(entity, out var standing) && standing.ActionID != 0 && standing.ActionID == target.CurrentActionID)
+                    neighbour.Velocity = _motions[indexInChunk].Velocity.xz;
+                    var standing = _standings.Length > 0 ? _standings[indexInChunk] : default;
+                    if (!isMoving && standing.ActionID != 0 && standing.ActionID == target.CurrentActionID)
                     {
                         neighbour.HasGhost = true;
                         neighbour.Ghost = standing.Ghost;
@@ -99,6 +125,7 @@ namespace Runtime.ZoneGraphNavigationSystems
                 }
                 else if (isMoving) neighbour.Velocity = target.Forward.xz * target.DesiredSpeed;
                 Neighbours[index] = neighbour;
+                Buckets[index] = GetBucket(GetCell(neighbour.Position.xz), CellsLength);
             }
         }
 
@@ -106,30 +133,48 @@ namespace Runtime.ZoneGraphNavigationSystems
         private partial struct CollectObstaclesJob : IJobEntity
         {
             [NativeDisableParallelForRestriction] public NativeArray<Neighbour> Neighbours;
+            [NativeDisableParallelForRestriction, WriteOnly] public NativeArray<int> Buckets;
+            public int CellsLength;
 
-            private void Execute(Entity entity, [EntityIndexInQuery] int index, in ZoneObstacle obstacle, in LocalToWorld transform) => Neighbours[index] = new Neighbour
+            private void Execute(Entity entity, [EntityIndexInQuery] int index, in ZoneObstacle obstacle, in LocalToWorld transform)
             {
-                Entity = entity, Position = transform.Position, Velocity = obstacle.Velocity.xz, Radius = obstacle.Radius, IsMoving = true, // Unreal: assumed, avoided with full strength
-                Forward = math.normalizesafe(transform.Forward.xz),
-            };
+                Neighbours[index] = new Neighbour
+                {
+                    Entity = entity, Position = transform.Position, Velocity = obstacle.Velocity.xz, Radius = obstacle.Radius, IsMoving = true, // Unreal: assumed, avoided with full strength
+                    Forward = math.normalizesafe(transform.Forward.xz),
+                };
+                Buckets[index] = GetBucket(GetCell(transform.Position.xz), CellsLength);
+            }
         }
 
-        /* Hash grid: the neighbours of bucket i are Sorted[Cells[i]..Cells[i + 1]]. Different cells may share a bucket. */
+        /* Hash grid: the neighbours of bucket i are Sorted[Cells[i]..Cells[i + 1]], in the order of the query. Different cells may share a bucket.
+           Only the order is found on one thread, the big structs are moved by CopyJob. Counting in parallel as well took longer, probably because
+           of the additional jobs and because each bucket must then be sorted to get the same order in every run (median, player, 23 workers, 300 to 30000 agents). */
         [BurstCompile]
         private struct SortJob : IJob
         {
-            [ReadOnly] public NativeArray<Neighbour> Neighbours;
-            [WriteOnly] public NativeArray<Neighbour> Sorted;
+            [ReadOnly] public NativeArray<int> Buckets;
+            [WriteOnly] public NativeArray<int> Order;
             public NativeArray<int> Cells;
 
             public void Execute()
             {
-                var buckets = new NativeArray<int>(Neighbours.Length, Allocator.Temp, NativeArrayOptions.UninitializedMemory);
-                for (int i = 0; i < buckets.Length; i++) Cells[buckets[i] = GetBucket(GetCell(Neighbours[i].Position.xz), Cells.Length)]++;
+                foreach (int bucket in Buckets) Cells[bucket]++;
                 int sum = 0;
                 for (int i = 0; i < Cells.Length; i++) Cells[i] = sum += Cells[i];
-                for (int i = buckets.Length - 1; i >= 0; i--) Sorted[--Cells[buckets[i]]] = Neighbours[i];
+                for (int i = Buckets.Length - 1; i >= 0; i--) Order[--Cells[Buckets[i]]] = i;
             }
+        }
+
+        [BurstCompile]
+        private struct CopyJob : IJobFor
+        {
+            public const int BatchSize = 256;
+            [ReadOnly] public NativeArray<Neighbour> Neighbours;
+            [ReadOnly] public NativeArray<int> Order;
+            [WriteOnly] public NativeArray<Neighbour> Sorted;
+
+            public void Execute(int index) => Sorted[index] = Neighbours[Order[index]];
         }
 
         /* To the left of a direction on the ground plane, x and z of the world. */

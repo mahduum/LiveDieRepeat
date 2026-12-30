@@ -1,13 +1,17 @@
 using System;
 using System.Collections.Generic;
 using System.Linq;
+using System.Threading;
 using Data;
 using NUnit.Framework;
+using Runtime.CoreSystems;
 using Runtime.ZoneGraphData;
 using Runtime.ZoneGraphNavigationData;
 using Runtime.ZoneGraphNavigationSystems;
 using Unity.Collections;
 using Unity.Entities;
+using Unity.Jobs;
+using Unity.Jobs.LowLevel.Unsafe;
 using Unity.Mathematics;
 using Unity.Transforms;
 using ZoneGraphTestSupport;
@@ -103,6 +107,97 @@ namespace ZoneGraphTests
             Assert.That(nearest, Is.GreaterThan(0.7f * 2f * Radius));
             Assert.That(_game.Position(up).z, Is.GreaterThan(30f));
             Assert.That(_game.Position(down).z, Is.LessThan(10f));
+        }
+
+        /* Something else still writes everything the agents consist of: a frame must be scheduled behind it without waiting on the main thread. */
+        [Test]
+        public void AFrame_NeverWaitsForJobs()
+        {
+            _game.AddRoad(1, OneWay(), new float3(0, 0, 0), new float3(0, 0, 10));
+            var stopped = _game.AddRoad(2, OneWay(2f, Walk | Crossing), new float3(0, 0, 10), new float3(0, 0, 20));
+            using (var timers = new NativeArray<ZoneLaneTimer>(1, Allocator.Temp) { [0] = new ZoneLaneTimer { StoppedSeconds = 5f } }) ZoneGraphRoads.SetTimers(Entities, ref stopped, timers);
+            _game.Build();
+            var waiting = AddAgent(new float3(0, 0, 8));
+            var walker = AddAgent(new float3(0, 0, 1));
+            AgentWorld.AddAgent(Entities, new float3(0, 0, 2), speed: Speed, radius: Radius);
+            AddObstacle(new float3(1, 0, 5), 0.3f);
+            _game.Run(60);
+            Assert.IsTrue(Entities.IsComponentEnabled<ZoneWaiting>(waiting), "the waiting is not covered");
+            var added = AddAgent(new float3(0, 0, 3)); // has just been created, so it also looks for its lane
+
+            using var gate = new ManualResetEventSlim(false);
+            SlowWriterSystem.Gate = gate;
+            SlowWriterSystem.IsDone = SlowWriterSystem.TimedOut = false;
+            ZoneGraphRoads.SetLaneClosed(Entities, _game.Key(walker), true); // so that ZoneLaneStateSystem has something to do
+            ZoneGraphRoads.SetLaneClosed(Entities, _game.Key(walker), false);
+            bool hasWaited;
+            try
+            {
+                _game.World.GetOrCreateSystem<SlowWriterSystem>().Update(_game.World.Unmanaged);
+                _game.Step();
+                hasWaited = SlowWriterSystem.IsDone;
+            }
+            finally
+            {
+                gate.Set();
+                Entities.CompleteAllTrackedJobs();
+            }
+            Assert.IsFalse(hasWaited, "the main thread waited");
+            Assert.IsTrue(SlowWriterSystem.IsDone);
+            Assert.IsFalse(SlowWriterSystem.TimedOut);
+            _game.Run(30);
+            Assert.That(_game.Position(added).z, Is.GreaterThan(3.1f));
+        }
+
+        /* Agents without steering keep to their line, so the other one must do all of the avoiding. Several chunks of both kinds,
+           all visited by the same thread: what the job knows about one chunk must not be used for the next one. */
+        [Test]
+        public void HeadOn_WithAgentsThatDoNotSteer([Values] bool steeringAgentsAreFirst)
+        {
+            int workers = JobsUtility.JobWorkerCount;
+            JobsUtility.JobWorkerCount = 0;
+            try
+            {
+                HeadOnWithAgentsThatDoNotSteer(steeringAgentsAreFirst);
+            }
+            finally
+            {
+                JobsUtility.JobWorkerCount = workers;
+            }
+        }
+
+        private void HeadOnWithAgentsThatDoNotSteer(bool steeringAgentsAreFirst)
+        {
+            _game.AddRoad(1, OneWay(4f), new float3(0, 0, 0), new float3(0, 0, 60));
+            _game.AddRoad(2, OneWay(4f), new float3(0, 0, 60), new float3(0, 0, 0));
+            _game.AddRoad(3, OneWay(), new float3(500, 0, 0), new float3(500, 0, 600));
+            _game.Build();
+            Entity Steering(float3 position) => AddAgent(position);
+            Entity Simple(float3 position) => AgentWorld.AddAgent(Entities, position, speed: Speed, radius: Radius);
+            void Place(Entity agent, ulong road) =>
+                Assert.IsTrue(ZoneGraphAgents.Place(Entities, agent, new ZoneAgentPlace { Lane = new LaneKey { Road = road, StartEntry = 0, EndEntry = 1, Ordinal = 1 }, DistanceAlongLane = 5f }));
+            // the first one decides which kind comes first in the query
+            var up = steeringAgentsAreFirst ? Steering(new float3(0, 0, 5)) : default;
+            var down = Simple(new float3(0, 0, 55));
+            if (!steeringAgentsAreFirst) up = Steering(new float3(0, 0, 5));
+            for (int i = 0; i < 300; i++)
+            {
+                Steering(new float3(500, 0, 2 * i));
+                Simple(new float3(500, 0, 2 * i + 1));
+            }
+            _game.Run(1);
+            Place(up, 1);
+            Place(down, 2);
+            float nearest = float.MaxValue;
+            for (int i = 0; i < 250; i++)
+            {
+                _game.Run(1);
+                nearest = math.min(nearest, Distance(up, down));
+                Assert.That(math.abs(_game.Position(down).x), Is.LessThan(0.01f));
+            }
+            Assert.That(nearest, Is.GreaterThan(0.7f * 2f * Radius));
+            Assert.That(_game.Position(up).z, Is.GreaterThan(30f));
+            Assert.That(_game.Position(down).z, Is.LessThan(30f));
         }
 
         [TestCase(0f)]
@@ -354,6 +449,47 @@ namespace ZoneGraphTests
             Assert.IsTrue(fast.FitsSpeed(7f));
             fast.MaxAcceleration = 1f;
             Assert.IsFalse(fast.FitsSpeed(7f));
+        }
+    }
+
+    /* Claims to write all data of agents and lanes, in a job that lasts until the test opens the gate. Not the roads: they are only written on the main thread. */
+    [DisableAutoCreation]
+    internal partial struct SlowWriterSystem : ISystem
+    {
+        public static ManualResetEventSlim Gate;
+        public static volatile bool IsDone, TimedOut;
+
+        private struct WaitJob : IJob
+        {
+            public void Execute()
+            {
+                TimedOut = !Gate.Wait(5000);
+                IsDone = true;
+            }
+        }
+
+        public void OnUpdate(ref SystemState state)
+        {
+            // asking for write access is what makes the jobs of other systems wait
+            SystemAPI.GetSingletonRW<ZoneGraphDataSource>();
+            SystemAPI.GetSingletonRW<ZoneLaneStates>();
+            SystemAPI.GetComponentLookup<LocalTransform>();
+            SystemAPI.GetComponentLookup<LocalToWorld>();
+            SystemAPI.GetComponentLookup<MoveTarget>();
+            SystemAPI.GetComponentLookup<ZoneAgentMotion>();
+            SystemAPI.GetComponentLookup<ZoneAgentStanding>();
+            SystemAPI.GetComponentLookup<ZoneObstacle>();
+            SystemAPI.GetComponentLookup<ZoneWaiting>();
+            SystemAPI.GetComponentLookup<LaneLost>();
+            SystemAPI.GetComponentLookup<CurrentLaneChangedSignal>();
+            SystemAPI.GetComponentLookup<FollowPointPathDoneSignal>();
+            SystemAPI.GetComponentLookup<ZoneGraphAgentSettings>();
+            SystemAPI.GetComponentLookup<ZoneGraphAgentRandom>();
+            SystemAPI.GetComponentLookup<ZoneGraphLaneLocationFragment>();
+            SystemAPI.GetComponentLookup<ZoneGraphCachedLaneFragment>();
+            SystemAPI.GetComponentLookup<ZoneGraphShortPath>();
+            state.Dependency = new WaitJob().Schedule(state.Dependency);
+            JobHandle.ScheduleBatchedJobs();
         }
     }
 }

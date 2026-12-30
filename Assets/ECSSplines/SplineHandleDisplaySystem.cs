@@ -15,6 +15,8 @@ namespace ECSSplines
         public void OnCreate(ref SystemState state)
         {
             state.RequireForUpdate<BeginPresentationEntityCommandBufferSystem.Singleton>();
+            // the change filter below waits for all jobs that write LocalTransform: at least not when there is no handle
+            state.RequireForUpdate<ECSSplineHandleTagComponent>();
         }
 
         public void OnUpdate(ref SystemState state)
