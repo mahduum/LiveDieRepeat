@@ -1,0 +1,8 @@
+﻿<Project Sdk="Unity.EntryPoint.Sdk">
+    <PropertyGroup>
+        <SolutionGenerationPackages>Local</SolutionGenerationPackages>
+        <!-- A compile for the player leaves out the editor and test projects. Only the editor's own compile may write the solution,
+             otherwise these projects disappear from the IDE after each player build. -->
+        <SolutionGenerationEnabled Condition="'$(IsEditorTarget)' == 'false'">false</SolutionGenerationEnabled>
+    </PropertyGroup>
+</Project>
